@@ -3,6 +3,11 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
 import { imageMediaType, toBase64 } from '../_shared/base64.ts';
 import {
+  FAL_CUTOUT_MODEL,
+  falCutoutRequestBody,
+  falImageRequestBody,
+} from '../_shared/fal-request.ts';
+import {
   errorResponse,
   fetchWithTimeout,
   handleOptions,
@@ -26,10 +31,11 @@ const CARD_IMAGES_BUCKET = 'card-images';
 const FAL_TIMEOUT_MS = 120_000;
 const CHECK_TIMEOUT_MS = 60_000;
 const SCENE_TIMEOUT_MS = 30_000;
-// Each attempt is a couple of seconds of scene writing, a second of fal.ai and
-// a couple of seconds of checking, so four rounds stay well inside the wall
-// clock. Four rather than three because FLUX slips on eyes as well as
-// lettering, and a card left without a picture is the cost of running out.
+const CUTOUT_TIMEOUT_MS = 60_000;
+// Each attempt writes a scene, draws it and checks it; only the accepted
+// picture is cut out. Four rather than three because image models slip on
+// eyes as well as lettering, and a card left without a picture is the cost of
+// running out.
 const MAX_ATTEMPTS = 4;
 const CHECK_TOOL_NAME = 'report_image_problems';
 const SCENE_TOOL_NAME = 'describe_scene';
@@ -50,6 +56,8 @@ const falResponseSchema = z.object({
   images: z.array(z.object({ url: z.string() })).min(1),
 });
 
+const cutoutResponseSchema = z.object({ image: z.object({ url: z.string() }) });
+
 const checkResultSchema = z.object({
   hasWriting: z.boolean(),
   hasDetailedEyes: z.boolean(),
@@ -65,9 +73,14 @@ const anthropicMessageSchema = z.object({ content: z.array(z.unknown()) });
 
 const toolUseBlockSchema = z.object({ type: z.literal('tool_use'), input: z.unknown() });
 
-interface GeneratedImage {
+interface DownloadedImage {
   bytes: ArrayBuffer;
   mediaType: string;
+}
+
+interface GeneratedImage extends DownloadedImage {
+  /** fal.ai's hosted copy, which the cutout model reads directly. */
+  url: string;
 }
 
 const KIND_LABELS: Record<CardRecord['type'], string> = {
@@ -78,29 +91,28 @@ const KIND_LABELS: Record<CardRecord['type'], string> = {
 
 interface Palette {
   colours: string;
-  background: string;
 }
 
 /**
  * One is picked at random per image. A single fixed palette made every card
  * look alike, and left to choose freely the scene writer settles on the same
  * few colours each time, so the variety has to come from outside the model.
+ * Each set is bright pastels that blend into one another, for the soft
+ * gradients of toy-like 3D games. There is no background colour: the backdrop
+ * is always plain grey and is cut away before the picture is saved.
  */
-const DEFAULT_PALETTE: Palette = {
-  colours: 'cobalt blue, teal and coral',
-  background: 'pale sky blue',
-};
+const DEFAULT_PALETTE: Palette = { colours: 'coral pink, peach and butter yellow' };
 const PALETTES: readonly Palette[] = [
   DEFAULT_PALETTE,
-  { colours: 'leaf green, sunny yellow and white', background: 'soft mint' },
-  { colours: 'lavender, rose pink and navy', background: 'pale lilac' },
-  { colours: 'bright red, yellow and royal blue', background: 'warm off-white' },
-  { colours: 'tangerine, deep red and cream', background: 'pale peach' },
-  { colours: 'turquoise, orange and sand', background: 'light sand' },
-  { colours: 'forest green, mustard and chestnut brown', background: 'pale sage' },
-  { colours: 'indigo, gold and sky blue', background: 'pale periwinkle' },
-  { colours: 'emerald green, magenta and cream', background: 'soft blush pink' },
-  { colours: 'charcoal grey, lemon yellow and white', background: 'light grey' },
+  { colours: 'mint green, aqua and lilac' },
+  { colours: 'lavender, periwinkle blue and rose pink' },
+  { colours: 'tangerine, bubblegum pink and sunny yellow' },
+  { colours: 'turquoise, sky blue and lemon yellow' },
+  { colours: 'lime green, teal and soft orange' },
+  { colours: 'violet, hot pink and sky blue' },
+  { colours: 'apricot, seafoam green and cream' },
+  { colours: 'cherry red, sunset orange and gold' },
+  { colours: 'cobalt blue, aqua and coral' },
 ];
 
 function pickPalette(): Palette {
@@ -125,13 +137,21 @@ const SCENE_INSTRUCTION = [
   '- Verbs: a man or boy caught in the middle of doing the action, with a clear pose and',
   '  whatever he acts on. For an abstract verb, pick the everyday situation where the action',
   '  is most visible, and show its effect on another person or thing.',
-  '- Nouns: the thing itself, in a setting that makes it recognisable. For an abstract noun,',
-  '  people in the situation that embodies it.',
+  '- Nouns: the thing itself, on its own. For an abstract noun, people in the situation that',
+  '  embodies it.',
   '- Adjectives: a person or thing that plainly has the quality, ideally beside a contrast.',
   '- Phrases and expressions: the social moment where someone would say it, carried by',
   '  posture and gesture.',
   'When the meaning lists several senses, draw the most picturable one, using the Arabic word',
   'to tell which sense is meant. Show an animal only when the word itself is an animal.',
+  '',
+  'Composition: the picture is cut out and placed straight onto the card, so there is no',
+  'surrounding scenery at all: no sky, walls, floor or horizon.',
+  '- Most words: only the subject, alone. A ball is just the ball; a verb is the man or boy',
+  '  and the one thing he acts on.',
+  '- Only when the meaning needs a place (a market, a kitchen, a street), stand the scene on a',
+  '  small floating base, like a chunky rounded tile or a tiny island from a toy diorama,',
+  '  carrying just the few props that show the place.',
   '',
   'Characters:',
   '- Every character is a man or a boy, and you say so ("a man", "a boy", "two men"), never',
@@ -144,16 +164,17 @@ const SCENE_INSTRUCTION = [
   '  mouths, smiles, frowns, tears or any other facial expression.',
   '',
   'Colours:',
-  '- Name the colour of each main thing: clothes, key objects, furniture, walls.',
-  '- Anything with a well-known natural colour keeps it (a yellow banana, a green tree, a blue',
-  '  sky, brown bread).',
-  '- Take every other colour from the palette given below, so the picture feels bright and',
-  '  varied rather than brown and beige.',
+  '- Name the colour of each main thing: clothes, key objects, furniture, and the base when',
+  '  there is one.',
+  '- Anything with a well-known natural colour keeps it (a yellow banana, a green tree, brown',
+  '  bread).',
+  '- Take every other colour from the palette given below, so the picture feels bright,',
+  '  playful and varied rather than brown and beige.',
   '',
-  'Keep it simple: one or two characters, a few props, a hint of setting, in under 45 words of',
-  'plain visual description in the present tense, written to follow "an illustration of" (so',
-  'it starts like "a boy kneeling..."). Describe only what is seen, never the word or its',
-  'meaning.',
+  'Keep it simple: one or two characters and a few props, in under 45 words of plain visual',
+  'description in the present tense, written to follow "an illustration of" (so it starts',
+  'like "a boy kneeling..."). Describe only what is seen, never the word or its meaning, and',
+  'never mention a background, not even to say there is none.',
   '',
   'Leave out every object that carries lettering or numbers: books, pages, paper, signs,',
   'screens, labels, packaging, posters, clocks, calendars, flags, speech bubbles. When the',
@@ -202,19 +223,26 @@ function sceneRequest(
 /**
  * The style never names writing or women, for the same FLUX reason as the
  * scene: whatever it reads, it draws. It states the wanted result positively
- * instead (plain surfaces, featureless faces). Characters and poses are called
- * for explicitly because the old "one central subject, rounded shapes" wording
+ * instead (plain surfaces, featureless faces). The look is toy-like 3D with
+ * the clean geometry and pastel gradients of minimalist isometric art. The
+ * subject stands alone on a plain grey backdrop so the cutout step can lift it
+ * off cleanly; grey rather than white keeps light pastel and white subjects
+ * distinct from it. The scene still names characters and poses explicitly,
+ * because an old "one central subject, rounded shapes" wording with no scene
  * turned most verbs into coloured blobs.
  */
 function buildPrompt(scene: string, palette: Palette): string {
   return [
-    `A friendly, colourful flat vector illustration of ${scene}.`,
-    'Faceless characters in a minimalist faceless illustration style: every face is a smooth,',
-    'blank, featureless shape of plain skin tone, and feelings come across through posture,',
-    'gesture and body language alone. Modest, loose clothing, a few supporting props and a',
-    'light hint of setting.',
-    `Bright, fresh colours led by ${palette.colours}, with soft shading, on a clean`,
-    `${palette.background} background. Every surface is plain and smooth.`,
+    `A cute, playful stylized 3D illustration of ${scene}.`,
+    'Soft, rounded, chunky toy-like forms with smooth matte surfaces like vinyl toys, gentle',
+    'studio lighting and soft shading, and the clean, simple geometric shapes of minimalist',
+    'isometric art, seen from slightly above.',
+    'Faceless characters in a minimalist faceless style: every face is a smooth, blank,',
+    'featureless shape of plain skin tone, and feelings come across through posture, gesture',
+    'and body language alone. Modest, loose clothing.',
+    `Vibrant pastel colours led by ${palette.colours}, blending in soft gradients.`,
+    'The subject is centred and fills most of the picture, alone on a plain, flat light grey',
+    'backdrop. Every surface is plain and smooth.',
   ].join(' ');
 }
 
@@ -301,11 +329,7 @@ async function generateImage(prompt: string): Promise<GeneratedImage> {
         Authorization: `Key ${falKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        prompt,
-        image_size: 'landscape_4_3',
-        num_images: 1,
-      }),
+      body: JSON.stringify(falImageRequestBody(model, prompt)),
     },
     FAL_TIMEOUT_MS,
     new HttpError('The image service took too long. Try again.', 504),
@@ -326,20 +350,69 @@ async function generateImage(prompt: string): Promise<GeneratedImage> {
   if (!first) {
     throw new HttpError("Couldn't generate an image. Try again.", 502);
   }
-  const imageResponse = await fetchWithTimeout(
-    first.url,
+  return { ...(await downloadImage(first.url)), url: first.url };
+}
+
+async function downloadImage(url: string): Promise<DownloadedImage> {
+  const response = await fetchWithTimeout(
+    url,
     {},
     FAL_TIMEOUT_MS,
     new HttpError("Couldn't download the generated image. Try again.", 504),
   );
-  if (!imageResponse.ok) {
-    console.error('generate-card-image: image download failed', { status: imageResponse.status });
+  if (!response.ok) {
+    console.error('generate-card-image: image download failed', { status: response.status });
     throw new HttpError("Couldn't download the generated image. Try again.", 502);
   }
   return {
-    bytes: await imageResponse.arrayBuffer(),
-    mediaType: imageMediaType(imageResponse.headers.get('content-type')),
+    bytes: await response.arrayBuffer(),
+    mediaType: imageMediaType(response.headers.get('content-type')),
   };
+}
+
+/**
+ * Lifts the accepted picture off its plain backdrop into a transparent PNG, so
+ * the subject sits straight on the card instead of inside a rectangle. Returns
+ * null when the cutout fails; the card then keeps the picture on its backdrop,
+ * because a framed picture beats none.
+ */
+async function cutOut(image: GeneratedImage): Promise<GeneratedImage | null> {
+  const falKey = Deno.env.get('FAL_KEY');
+  if (!falKey) {
+    return null;
+  }
+  try {
+    const response = await fetchWithTimeout(
+      `https://fal.run/${FAL_CUTOUT_MODEL}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Key ${falKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(falCutoutRequestBody(image.url)),
+      },
+      CUTOUT_TIMEOUT_MS,
+      new HttpError('The cutout took too long.', 504),
+    );
+    if (!response.ok) {
+      console.error('generate-card-image: cutout rejected', {
+        status: response.status,
+        body: await response.text(),
+      });
+      return null;
+    }
+    const parsed = cutoutResponseSchema.safeParse(await response.json());
+    if (!parsed.success) {
+      console.error('generate-card-image: unexpected cutout response', parsed.error);
+      return null;
+    }
+    const url = parsed.data.image.url;
+    return { ...(await downloadImage(url)), url };
+  } catch (error) {
+    console.error('generate-card-image: cutout failed', error);
+    return null;
+  }
 }
 
 interface ClaudeToolCall {
@@ -566,7 +639,11 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const image = await generateCleanImage(card.data);
+    const accepted = await generateCleanImage(card.data);
+    const image = (await cutOut(accepted)) ?? accepted;
+    // A transparent PNG keeps the .jpg name on purpose: the installed app and
+    // any study session in progress hold this path, and storage serves each
+    // upload with its own content type, so the name never has to match.
     const path = `${userId}/${cardId}.jpg`;
     const { error: uploadError } = await supabase.storage
       .from(CARD_IMAGES_BUCKET)

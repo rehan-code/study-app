@@ -58,7 +58,9 @@ supabase/migrations/0001_init.sql (data model).
   (generated study images).
 - Storage path conventions: scans `${userId}/${slug}.jpg` where slug is from
   `makeStorageSlug()`; book PDFs `${userId}/imports/${slug}.pdf`; card images
-  `${userId}/${cardId}.jpg` (upsert on regenerate).
+  `${userId}/${cardId}.jpg` (upsert on regenerate). A card image is usually a transparent
+  PNG under that same `.jpg` name: the path is fixed so installed apps and open study
+  sessions keep working, and storage serves each upload with its own content type.
 - Whole curriculum PDFs are NOT uploaded. They run to tens of megabytes, past the Supabase
   storage upload limit (50 MB, and the free plan caps the setting there), and the importer
   only ever reads the selected lesson. The app cuts those pages out on the device with
@@ -534,23 +536,32 @@ Request `{ cardId: string }`. Load card (404 if missing). Build the picture in t
   moment where they are said. Without this step the image model got a bare gloss ("To
   complete") and drew abstract blobs for most verbs. A scene writer that cannot run logs and
   falls back to a plain scene built from the meaning, so the card still gets a picture.
-- _Style._ The scene is wrapped in a faceless flat vector style: characters with blank,
-  featureless faces whose feelings come through posture and gesture, modest loose clothing,
-  a few props, a hint of setting.
-- _Colour._ Each image draws a palette (three lead colours plus a pale background) at random
-  from a fixed list. The scene writer names the colours of clothes and props from it, while
-  anything with a natural colour keeps it (a yellow banana), and the style repeats it. A
-  single fixed palette made every card look alike, and a model left to pick colours freely
-  settles on the same few, so the variety comes from the random draw.
+- _Style._ The scene is wrapped in a toy-like stylized 3D style: soft, rounded, chunky
+  forms with smooth matte surfaces, the clean geometry and pastel gradients of minimalist
+  isometric art, and characters with blank, featureless faces whose feelings come through
+  posture and gesture. The subject is drawn alone on a plain light grey backdrop.
+- _Composition._ There is never surrounding scenery. Most words show only the subject (a
+  ball is just the ball, a verb the man or boy and what he acts on); a meaning that needs a
+  place stands on a small floating base, like a tile or tiny island from a toy diorama.
+- _Colour._ Each image draws a palette of three bright pastels at random from a fixed list.
+  The scene writer names the colours of clothes and props from it, while anything with a
+  natural colour keeps it (a yellow banana), and the style repeats it. A single fixed
+  palette made every card look alike, and a model left to pick colours freely settles on
+  the same few, so the variety comes from the random draw.
 
 Call fal.ai (`FAL_KEY`; model id from `FAL_MODEL`, default `fal-ai/flux/schnell`, endpoint
-`https://fal.run/{model}` with `{ prompt, image_size: 'landscape_4_3', num_images: 1 }`),
-download the resulting image, upload to `card-images/${userId}/${cardId}.jpg` with upsert,
-update `ai_image_path`, return `{ path }`.
+`https://fal.run/{model}`). The request body comes from `falImageRequestBody` in
+`_shared/fal-request.ts`: a 4:3 `image_size` for most models, a `4:3` `aspect_ratio` and
+JPEG output for Meta's Muse Image. Download the result and check it (below). The accepted
+picture then goes to BiRefNet (`fal-ai/birefnet/v2`, heavy general model), which cuts the
+subject off its grey backdrop into a transparent PNG, so the picture sits straight on the
+card rather than inside a rectangle. If the cutout fails, the picture is kept on its
+backdrop. Upload to `card-images/${userId}/${cardId}.jpg` with upsert, update
+`ai_image_path`, return `{ path }`.
 
-**Card image rules.** A picture must never contain writing, every face must be blank, and
-characters are men and boys unless the meaning needs a woman or girl, who then wears a hijab
-covering all of her hair. Two mechanisms enforce this:
+**Card image rules.** A picture must never contain writing, faces are drawn blank and must
+never carry detailed eyes, and characters are men and boys unless the meaning needs a woman
+or girl, who then wears a hijab covering all of her hair. Two mechanisms enforce this:
 
 - _Prompt._ FLUX has no negative prompt and draws whatever it reads: "no text, no letters"
   comes back as lettering, and a style line mentioning women adds women. So the image prompt
@@ -562,9 +573,12 @@ covering all of her hair. Two mechanisms enforce this:
   prompt.
 - _Check and retry._ Each generated image goes to Claude (model from `IMAGE_CHECK_MODEL`,
   default `claude-haiku-4-5-20251001`) with a forced `report_image_problems` tool call
-  returning `{ hasWriting, hasFacialFeatures, hasUncoveredFemale, note }`. Garbled
-  letter-like squiggles count as writing, dot eyes and blush count as facial features, and
-  ties resolve to "breaks the rule". A failing image is discarded and regenerated, up to four
+  returning `{ hasWriting, hasDetailedEyes, hasUncoveredFemale, note }`. Garbled
+  letter-like squiggles count as writing, and doubt about writing or hair resolves to
+  "breaks the rule". Simple eyes (a dot, a small oval, a closed-eye line) are allowed,
+  because image models nearly always add them and rejecting them discarded every picture
+  with a person; irises, lashes, sparkles and cartoon eyes are rejected, and doubt about
+  eyes resolves to keeping the picture. A failing image is discarded and regenerated, up to four
   attempts. Each retry asks for a fresh scene and passes along the checker's notes, so the
   next scene drops the lettered object or swaps a non-essential woman for a man. All four
   failing -> 502, leaving the card imageless rather than storing a picture that breaks a

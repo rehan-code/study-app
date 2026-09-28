@@ -176,8 +176,8 @@ at the cursor.
 | `{"error":"The AI key was rejected..."}`            | The Anthropic key is wrong or revoked. Set a fresh key with `supabase secrets set ANTHROPIC_API_KEY=...`.                                                                                                                                                                                                        |
 | Scan stuck on `failed`                              | Open the scan row and read `parse_error`; the scans tab in the app offers retry. Check function logs: Dashboard -> Edge Functions -> parse-scan -> Logs.                                                                                                                                                         |
 | `{"error":"Image generation isn't set up yet..."}`  | `FAL_KEY` secret missing. Set it and retry.                                                                                                                                                                                                                                                                      |
-| `{"error":"Couldn't make a clean image..."}`        | Four generations in a row broke a card-image rule (writing, a face with features, an uncovered woman), so none was saved. Often a meaning about writing ("the letter", "he writes"). Retry, or reword the meaning more concretely. Logs show each discarded attempt with its scene and what the checker saw.     |
-| Card images show text, faces or uncovered women     | The image check could not run, so images went out unverified. Edge Functions -> generate-card-image -> Logs will say `skipping image check` (no `ANTHROPIC_API_KEY`) or `image check rejected` (bad key, rate limit). Fix the key and regenerate the image from the card screen.                                 |
+| `{"error":"Couldn't make a clean image..."}`        | Four generations in a row broke a card-image rule (writing, detailed eyes, an uncovered woman), so none was saved. Often a meaning about writing ("the letter", "he writes"). Retry, or reword the meaning more concretely. Logs show each discarded attempt with its scene and what the checker saw.            |
+| Card images show text, eyes or uncovered women      | The image check could not run, so images went out unverified. Edge Functions -> generate-card-image -> Logs will say `skipping image check` (no `ANTHROPIC_API_KEY`) or `image check rejected` (bad key, rate limit). Fix the key and regenerate the image from the card screen.                                 |
 | Storage 403 / `new row violates row-level security` | The request reached storage without an authenticated user, or the path is outside the caller's own `<userId>/` folder. Make sure the JWT is a signed-in user token (not the anon key) and the migrations in `supabase/migrations/` have been pushed (they create the buckets and the per-user storage policies). |
 | `Scan not found.` / `Card not found.` for a real id | RLS scopes lookups to the signed-in user: the id belongs to a different account, or the row was deleted. Verify you are signed in as the row's owner.                                                                                                                                                            |
 | Book import says the PDF is over the upload limit   | Storage rejects uploads above the project's global limit (50 MB by default). Raise it at Dashboard -> Storage -> Settings -> "Upload file size limit"; the Free plan caps it at 50 MB, so a bigger curriculum PDF needs a paid plan or a split PDF. The buckets themselves set no `file_size_limit`.             |
@@ -197,9 +197,11 @@ at the cursor.
 - `parse-scan` sends all page photos in one Anthropic Messages request with a
   forced tool call whose JSON schema matches the parsed-scan contract, then
   validates the tool output with the zod mirror before persisting.
-- `generate-card-image` calls fal.ai, downloads the generated image, has Claude
-  check it for writing, uploads it to the private `card-images` bucket at
-  `<userId>/<cardId>.jpg` (upsert), and records the path on the card. An image
-  with any lettering on it is discarded and regenerated (three attempts, each
-  more abstract than the last); if none comes back clean the call fails and the
-  card stays imageless rather than showing writing.
+- `generate-card-image` has Claude write a scene, draws it with fal.ai in a
+  toy-like pastel 3D style on a plain grey backdrop, and has Claude check it for
+  writing, detailed eyes and uncovered women. A failing picture is discarded and
+  redrawn, up to four attempts; if none comes back clean the call fails and the
+  card stays imageless. The accepted picture is cut out into a transparent PNG
+  by BiRefNet on fal.ai, uploaded to the private `card-images` bucket at
+  `<userId>/<cardId>.jpg` (upsert, the name kept for installed apps), and its
+  path recorded on the card.
