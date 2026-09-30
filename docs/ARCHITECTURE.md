@@ -537,16 +537,20 @@ Request `{ cardId: string }`. Load card (404 if missing). Build the picture in t
 
 - _Scene._ Claude (`ANTHROPIC_API_KEY`; model from `IMAGE_SCENE_MODEL`, default
   `claude-haiku-4-5-20251001`) gets the card's Arabic word, kind (verb, noun or adjective,
-  phrase) and meaning, and returns one concrete moment to draw through a forced
-  `describe_scene` tool call returning `{ scene }`. Verbs become a man or boy caught
-  mid-action, abstract words the everyday situation that shows them, phrases the social
-  moment where they are said. Without this step the image model got a bare gloss ("To
-  complete") and drew abstract blobs for most verbs. A scene writer that cannot run logs and
-  falls back to a plain scene built from the meaning, so the card still gets a picture.
+  phrase) and meaning, and returns one concrete picture to draw through a forced
+  `describe_scene` tool call returning `{ scene, hasCharacters }`. Nouns are the thing
+  alone with nobody holding or using it (a body part by itself: a foot is just a foot),
+  verbs a man or boy caught mid-action, abstract words the everyday situation that shows
+  them, phrases the social moment where they are said. Without this step the image model got
+  a bare gloss ("To complete") and drew abstract blobs for most verbs. A scene writer that
+  cannot run logs and falls back to a plain scene built from the meaning, so the card still
+  gets a picture. Each accepted scene is logged (`generate-card-image: drew`).
 - _Style._ The scene is wrapped in a toy-like stylized 3D style: soft, rounded, chunky
-  forms with smooth matte surfaces, the clean geometry and pastel gradients of minimalist
-  isometric art, and characters with blank, featureless faces whose feelings come through
-  posture and gesture. The subject is drawn alone on a plain light grey backdrop.
+  forms with smooth matte surfaces and the clean geometry and pastel gradients of
+  minimalist isometric art. Only when `hasCharacters` is true does it add characters with
+  blank, featureless faces whose feelings come through posture and gesture: sent with every
+  prompt, that line had the model put a person into plain objects. The subject is drawn
+  alone on a plain light grey backdrop.
 - _Composition._ There is never surrounding scenery. Most words show only the subject (a
   ball is just the ball, a verb the man or boy and what he acts on); a meaning that needs a
   place stands on a small floating base, like a tile or tiny island from a toy diorama.
@@ -566,28 +570,27 @@ card rather than inside a rectangle. If the cutout fails, the picture is kept on
 backdrop. Upload to `card-images/${userId}/${cardId}.jpg` with upsert, update
 `ai_image_path`, return `{ path }`.
 
-**Card image rules.** A picture must never contain writing, faces are drawn blank and must
-never carry detailed eyes, and characters are men and boys unless the meaning needs a woman
-or girl, who then wears a hijab covering all of her hair. Two mechanisms enforce this:
+**Card image rules.** Faces are drawn blank and must never carry detailed eyes, and
+characters are men and boys unless the meaning needs a woman or girl, who then wears a hijab
+covering all of her hair. Writing is allowed: the rule against it (no books, signs, screens
+or clocks, and a check that rejected any lettering) guarded against FLUX's garbled text, and
+Muse Image renders text cleanly, while the rule turned "news" and "list" into contortions.
+Two mechanisms enforce the rules:
 
-- _Prompt._ FLUX has no negative prompt and draws whatever it reads: "no text, no letters"
-  comes back as lettering, and a style line mentioning women adds women. So the image prompt
-  names none of these. The scene writer names every character explicitly as a man or boy
-  (a woman only when essential, already described in a hijab and abaya), never describes
-  facial expressions, leaves out lettered objects (books, signs, screens, packaging, clocks,
-  speech bubbles) and never mentions text, even to rule it out. The style asks positively
-  for featureless faces and plain smooth surfaces. The meaning itself never reaches the image
-  prompt.
+- _Prompt._ The image model has no negative prompt and draws whatever it reads: a style
+  line mentioning women adds women. So the image prompt never names them. The scene writer
+  names every character explicitly as a man or boy (a woman only when essential, already
+  described in a hijab and abaya) and never describes facial expressions. The style asks
+  positively for featureless faces. The meaning itself never reaches the image prompt.
 - _Check and retry._ Each generated image goes to Claude (model from `IMAGE_CHECK_MODEL`,
   default `claude-haiku-4-5-20251001`) with a forced `report_image_problems` tool call
-  returning `{ hasWriting, hasDetailedEyes, hasUncoveredFemale, note }`. Garbled
-  letter-like squiggles count as writing, and doubt about writing or hair resolves to
+  returning `{ hasDetailedEyes, hasUncoveredFemale, note }`. Doubt about hair resolves to
   "breaks the rule". Simple eyes (a dot, a small oval, a closed-eye line) are allowed,
   because image models nearly always add them and rejecting them discarded every picture
   with a person; irises, lashes, sparkles and cartoon eyes are rejected, and doubt about
   eyes resolves to keeping the picture. A failing image is discarded and regenerated, up to four
   attempts. Each retry asks for a fresh scene and passes along the checker's notes, so the
-  next scene drops the lettered object or swaps a non-essential woman for a man. All four
+  next scene swaps a non-essential woman for a man. All four
   failing -> 502, leaving the card imageless rather than storing a picture that breaks a
   rule. fal.ai errors propagate at once; only a broken rule retries. A check that cannot run
   (no key, upstream error) logs and keeps the image.

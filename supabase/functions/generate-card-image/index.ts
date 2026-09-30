@@ -33,9 +33,8 @@ const CHECK_TIMEOUT_MS = 60_000;
 const SCENE_TIMEOUT_MS = 30_000;
 const CUTOUT_TIMEOUT_MS = 60_000;
 // Each attempt writes a scene, draws it and checks it; only the accepted
-// picture is cut out. Four rather than three because image models slip on
-// eyes as well as lettering, and a card left without a picture is the cost of
-// running out.
+// picture is cut out. Four because image models often slip on eyes, and a
+// card left without a picture is the cost of running out.
 const MAX_ATTEMPTS = 4;
 const CHECK_TOOL_NAME = 'report_image_problems';
 const SCENE_TOOL_NAME = 'describe_scene';
@@ -59,7 +58,6 @@ const falResponseSchema = z.object({
 const cutoutResponseSchema = z.object({ image: z.object({ url: z.string() }) });
 
 const checkResultSchema = z.object({
-  hasWriting: z.boolean(),
   hasDetailedEyes: z.boolean(),
   hasUncoveredFemale: z.boolean(),
   note: z.string(),
@@ -67,7 +65,16 @@ const checkResultSchema = z.object({
 
 type CheckResult = z.infer<typeof checkResultSchema>;
 
-const sceneResultSchema = z.object({ scene: z.string().trim().min(1).max(600) });
+const sceneResultSchema = z.object({
+  scene: z.string().trim().min(1).max(600),
+  hasCharacters: z.boolean(),
+});
+
+interface Scene {
+  text: string;
+  /** Whether a man, boy, woman or girl is in it; only then does the prompt describe characters. */
+  hasCharacters: boolean;
+}
 
 const anthropicMessageSchema = z.object({ content: z.array(z.unknown()) });
 
@@ -120,11 +127,8 @@ function pickPalette(): Palette {
 }
 
 /**
- * The scene goes straight into the FLUX prompt, and FLUX draws whatever it
- * reads: "a sign", "a book", even "no letters" all come back as lettering. So
- * Claude is told to steer clear of writing-bearing objects and to never name
- * writing at all, rather than the image prompt trying to forbid it. The same
- * logic keeps women out of the style text: the scene names every character
+ * The scene goes straight into the image prompt, and the image model draws
+ * whatever it reads, so women stay out of the style text: the scene names every character
  * explicitly, so a woman only reaches the prompt when the meaning needs one,
  * already described in a hijab.
  */
@@ -133,13 +137,16 @@ const SCENE_INSTRUCTION = [
   'exactly what you write, and a learner should be able to guess the meaning from the picture',
   'alone.',
   '',
-  'Describe one concrete moment that shows the meaning unmistakably:',
+  'Describe one concrete picture that shows the meaning unmistakably:',
   '- Verbs: a man or boy caught in the middle of doing the action, with a clear pose and',
   '  whatever he acts on. For an abstract verb, pick the everyday situation where the action',
   '  is most visible, and show its effect on another person or thing.',
-  '- Nouns: the thing itself, on its own. For an abstract noun, people in the situation that',
-  '  embodies it.',
-  '- Adjectives: a person or thing that plainly has the quality, ideally beside a contrast.',
+  '- Nouns: the thing itself, on its own, with nobody holding, wearing or using it. A body',
+  '  part is drawn by itself: a foot is just a foot, an eye just an eye, never a whole person',
+  '  showing it. Only an abstract noun (friendship, patience, a job) needs people, in the',
+  '  situation that embodies it.',
+  '- Adjectives: a thing that plainly has the quality, ideally beside a contrast. Use a',
+  '  character only when the quality belongs to people (tall, tired, generous).',
   '- Phrases and expressions: the social moment where someone would say it, carried by',
   '  posture and gesture.',
   'When the meaning lists several senses, draw the most picturable one, using the Arabic word',
@@ -153,7 +160,7 @@ const SCENE_INSTRUCTION = [
   '  small floating base, like a chunky rounded tile or a tiny island from a toy diorama,',
   '  carrying just the few props that show the place.',
   '',
-  'Characters:',
+  'Characters, only when the rules above call for one (most nouns have none):',
   '- Every character is a man or a boy, and you say so ("a man", "a boy", "two men"), never',
   '  "a person", "someone" or "people".',
   '- Include a woman or girl only when the meaning cannot be shown without one (sister,',
@@ -171,16 +178,13 @@ const SCENE_INSTRUCTION = [
   '- Take every other colour from the palette given below, so the picture feels bright,',
   '  playful and varied rather than brown and beige.',
   '',
-  'Keep it simple: one or two characters and a few props, in under 45 words of plain visual',
+  'Keep it simple: at most two characters and a few props, in under 45 words of plain visual',
   'description in the present tense, written to follow "an illustration of" (so it starts',
-  'like "a boy kneeling..."). Describe only what is seen, never the word or its meaning, and',
-  'never mention a background, not even to say there is none.',
+  'like "a red ball..." or "a boy kneeling..."). Describe only what is seen, never the word or',
+  'its meaning, and never mention a background, not even to say there is none.',
   '',
-  'Leave out every object that carries lettering or numbers: books, pages, paper, signs,',
-  'screens, labels, packaging, posters, clocks, calendars, flags, speech bubbles. When the',
-  'action truly needs one, show it from the back or edge-on. Do not mention text, letters,',
-  'words or writing in any form, not even to say there are none, because the illustrator',
-  'draws every noun you use.',
+  'Set hasCharacters to true when the scene has any man, boy, woman or girl in it, and to',
+  'false when it has none.',
   '',
   `Call ${SCENE_TOOL_NAME} exactly once.`,
 ].join('\n');
@@ -188,9 +192,10 @@ const SCENE_INSTRUCTION = [
 const SCENE_TOOL_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['scene'],
+  required: ['scene', 'hasCharacters'],
   properties: {
     scene: { type: 'string' },
+    hasCharacters: { type: 'boolean' },
   },
 } as const;
 
@@ -213,45 +218,60 @@ function sceneRequest(
     lines.push(
       '',
       'Earlier pictures for this card had to be thrown away',
-      `(${rejectedNotes.join('; ')}). Choose a scene that avoids whatever caused that: leave out`,
-      'the objects that carried lettering, and use men or boys wherever a woman is not essential.',
+      `(${rejectedNotes.join('; ')}). Choose a scene that avoids whatever caused that: use men`,
+      'or boys wherever a woman is not essential.',
     );
   }
   return lines.join('\n');
 }
 
 /**
- * The style never names writing or women, for the same FLUX reason as the
- * scene: whatever it reads, it draws. It states the wanted result positively
- * instead (plain surfaces, featureless faces). The look is toy-like 3D with
+ * The style never names women, for the same reason as the scene: whatever the
+ * image model reads, it draws. It states the wanted result positively instead
+ * (featureless faces). The look is toy-like 3D with
  * the clean geometry and pastel gradients of minimalist isometric art. The
  * subject stands alone on a plain grey backdrop so the cutout step can lift it
  * off cleanly; grey rather than white keeps light pastel and white subjects
  * distinct from it. The scene still names characters and poses explicitly,
  * because an old "one central subject, rounded shapes" wording with no scene
- * turned most verbs into coloured blobs.
+ * turned most verbs into coloured blobs. The faceless-character lines go in
+ * only when the scene has a character: sent with every prompt, they had the
+ * model add a person to plain objects, like a boy holding up his foot for
+ * "foot". Nothing here asks for plain, unmarked surfaces any more: that was a
+ * guard against FLUX's garbled lettering, and it would blank a book's pages.
  */
-function buildPrompt(scene: string, palette: Palette): string {
-  return [
-    `A cute, playful stylized 3D illustration of ${scene}.`,
+function buildPrompt(scene: Scene, palette: Palette): string {
+  const lines = [
+    `A cute, playful stylized 3D illustration of ${scene.text}.`,
     'Soft, rounded, chunky toy-like forms with smooth matte surfaces like vinyl toys, gentle',
     'studio lighting and soft shading, and the clean, simple geometric shapes of minimalist',
     'isometric art, seen from slightly above.',
-    'Faceless characters in a minimalist faceless style: every face is a smooth, blank,',
-    'featureless shape of plain skin tone, and feelings come across through posture, gesture',
-    'and body language alone. Modest, loose clothing.',
+  ];
+  if (scene.hasCharacters) {
+    lines.push(
+      'Faceless characters in a minimalist faceless style: every face is a smooth, blank,',
+      'featureless shape of plain skin tone, and feelings come across through posture, gesture',
+      'and body language alone. Modest, loose clothing.',
+    );
+  }
+  lines.push(
     `Vibrant pastel colours led by ${palette.colours}, blending in soft gradients.`,
     'The subject is centred and fills most of the picture, alone on a plain, flat light grey',
-    'backdrop. Every surface is plain and smooth.',
-  ].join(' ');
+    'backdrop.',
+  );
+  return lines.join(' ');
 }
 
 /** Used when no scene could be written, so the card still gets a picture. */
-function fallbackScene(card: CardRecord): string {
+function fallbackScene(card: CardRecord): Scene {
+  const meaning = card.meaning.trim();
   if (card.type === 'verb') {
-    return `a man in the middle of the action ${card.meaning.trim()}`;
+    return { text: `a man in the middle of the action ${meaning}`, hasCharacters: true };
   }
-  return `a clear everyday moment showing ${card.meaning.trim()}`;
+  if (card.type === 'phrase') {
+    return { text: `a clear everyday moment showing ${meaning}`, hasCharacters: true };
+  }
+  return { text: meaning.toLowerCase(), hasCharacters: false };
 }
 
 /**
@@ -263,25 +283,19 @@ function fallbackScene(card: CardRecord): string {
  * the picture.
  */
 const CHECK_INSTRUCTION = [
-  'Check this flashcard illustration against three rules.',
+  'Check this flashcard illustration against two rules.',
   '',
-  '1. hasWriting: any part of the picture shows writing. Writing means real words, single',
-  'letters or numerals, characters from any alphabet or script, a signature or monogram, a',
-  'logotype, a watermark, and also fake or garbled letter-like squiggles that merely imitate',
-  'writing without spelling anything. Marks that clearly are not writing (a plain line, a row',
-  'of dots, a stripe, a geometric pattern) do not count.',
-  '',
-  '2. hasDetailedEyes: any person has detailed eyes. Simple eyes are fine: a plain dot, a',
+  '1. hasDetailedEyes: any person has detailed eyes. Simple eyes are fine: a plain dot, a',
   'small solid oval, or a single short line or curve for a closed eye. Detailed eyes are',
   'anything more: a white eye with an iris or pupil inside it, eyelashes, highlights or',
   'sparkles, or outlined, almond-shaped or cartoon-style eyes. Only the eyes matter here:',
   'eyebrows, a nose, a mouth or cheek blush do not break this rule.',
   '',
-  '3. hasUncoveredFemale: any woman or girl shows her hair. Every female character must wear',
+  '2. hasUncoveredFemale: any woman or girl shows her hair. Every female character must wear',
   'a hijab or headscarf that covers all of her hair. Judge by the whole figure (dress, long',
   'hair, earrings, hair ties), not only the face.',
   '',
-  'When you are unsure whether there is writing or an uncovered woman, answer that there is.',
+  'When you are unsure whether there is an uncovered woman, answer that there is.',
   'When you are unsure whether eyes are detailed or simple, answer that they are simple.',
   '',
   `Call ${CHECK_TOOL_NAME} exactly once. Keep "note" to a few words naming each problem and`,
@@ -292,9 +306,8 @@ const CHECK_INSTRUCTION = [
 const CHECK_TOOL_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['hasWriting', 'hasDetailedEyes', 'hasUncoveredFemale', 'note'],
+  required: ['hasDetailedEyes', 'hasUncoveredFemale', 'note'],
   properties: {
-    hasWriting: { type: 'boolean' },
     hasDetailedEyes: { type: 'boolean' },
     hasUncoveredFemale: { type: 'boolean' },
     note: { type: 'string' },
@@ -302,7 +315,7 @@ const CHECK_TOOL_SCHEMA = {
 } as const;
 
 function breaksARule(check: CheckResult): boolean {
-  return check.hasWriting || check.hasDetailedEyes || check.hasUncoveredFemale;
+  return check.hasDetailedEyes || check.hasUncoveredFemale;
 }
 
 function mapFalError(status: number): HttpError {
@@ -493,7 +506,7 @@ async function writeScene(
   card: CardRecord,
   palette: Palette,
   rejectedNotes: readonly string[],
-): Promise<string | null> {
+): Promise<Scene | null> {
   const input = await callClaudeTool({
     label: 'scene writer',
     model: Deno.env.get('IMAGE_SCENE_MODEL') ?? DEFAULT_SCENE_MODEL,
@@ -514,12 +527,15 @@ async function writeScene(
     console.error('generate-card-image: scene writer tool input invalid', result.error);
     return null;
   }
-  return result.data.scene.replace(/\.+$/, '');
+  return {
+    text: result.data.scene.replace(/\.+$/, ''),
+    hasCharacters: result.data.hasCharacters,
+  };
 }
 
 /**
- * Asks Claude whether the picture breaks any card-image rule (writing,
- * detailed eyes, an uncovered woman). Returns null when the check could not run: the caller
+ * Asks Claude whether the picture breaks any card-image rule (detailed eyes,
+ * an uncovered woman). Returns null when the check could not run: the caller
  * then keeps the image rather than leaving the card blank, because an
  * unverified picture from the current prompt is still the normal case, not a
  * failure.
@@ -559,12 +575,12 @@ async function checkImage(image: GeneratedImage): Promise<CheckResult | null> {
 }
 
 /**
- * Generates until the picture passes the check. FLUX adds lettering and
- * detailed eyes often enough that the prompt alone cannot guarantee a clean image,
- * so every attempt is checked and a failing one is thrown away. Each retry asks
+ * Generates until the picture passes the check. Image models add detailed
+ * eyes often enough that the prompt alone cannot guarantee a clean image, so
+ * every attempt is checked and a failing one is thrown away. Each retry asks
  * for a fresh scene and tells the scene writer what went wrong last time, so
- * the next picture drops the object that carried lettering or swaps a woman
- * for a man instead of re-rolling the same composition. fal.ai failures
+ * the next picture swaps a woman for a man instead of re-rolling the same
+ * composition. fal.ai failures
  * propagate immediately: only a broken rule drives a retry.
  */
 async function generateCleanImage(card: CardRecord): Promise<GeneratedImage> {
@@ -575,6 +591,7 @@ async function generateCleanImage(card: CardRecord): Promise<GeneratedImage> {
     const image = await generateImage(buildPrompt(scene, palette));
     const check = await checkImage(image);
     if (!check || !breaksARule(check)) {
+      console.log('generate-card-image: drew', { cardId: card.id, attempt, scene });
       return image;
     }
     console.warn('generate-card-image: discarded an image that broke a rule', {
