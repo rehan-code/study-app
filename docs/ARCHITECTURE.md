@@ -453,6 +453,13 @@ Request `{ importId: string }`. Claims one batch of `BATCH_PAGES` (6) pages, ext
 with unpdf/pdf.js as positioned text items, and sends that text to Anthropic with a forced
 tool call. It reads text, never page images.
 
+Both of its tools (page parsing and vocalization) are sent with `strict: true`. Without it,
+Claude returned the whole `lessons` array as one JSON-encoded string on an expressions page
+whose example-sentence column was filled in, failing every retry. Strict mode caps a
+request at 16 union-typed parameters (such as `["string", "null"]`) and rejects numeric
+constraints like `minimum`, so blank cells travel as `""` and an unnumbered lesson as
+`lessonNumber: 0`, which the zod schema maps back to `null`.
+
 Extraction is the delicate part. pdf.js returns the items in DRAWING order, and in this book
 every haraka that sits on a word's final letter is a zero-advance glyph drawn just before
 that word, so bidi reordering strands it ahead of the word it belongs to: sometimes as an

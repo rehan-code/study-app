@@ -88,7 +88,13 @@ const importedRowSchema = z.object({
 });
 
 const importedLessonSchema = z.object({
-  lessonNumber: z.number().int().positive().nullable(),
+  // The tool reports 0 for "no printed number"; see buildToolInputSchema.
+  lessonNumber: z
+    .number()
+    .int()
+    .nonnegative()
+    .nullable()
+    .transform((value) => (value === 0 ? null : value)),
   title: z.string(),
   continuesPreviousBatch: z.boolean(),
   nouns: z.array(importedRowSchema),
@@ -238,12 +244,19 @@ function serializePages(pages: { page: number; lines: PageLine[] }[]): string {
     .join('\n\n');
 }
 
+/**
+ * Sent with strict: true. Without it Claude sometimes returned the whole
+ * lessons array as one JSON-encoded string, failing every retry of a page.
+ * Strict mode allows at most 16 nullable ("union typed") parameters per
+ * request and this schema has 22 cells, so blanks travel as "" and a missing
+ * lesson number as 0. Strict mode also rejects numeric constraints like minimum.
+ */
 function buildToolInputSchema(): Record<string, unknown> {
   const rowSchemaFor = (kind: ScanKind): Record<string, unknown> => {
     const keys = [...PARSED_FIELD_KEYS[kind]];
     const fieldProperties: Record<string, unknown> = {};
     for (const key of keys) {
-      fieldProperties[key] = { type: ['string', 'null'] };
+      fieldProperties[key] = { type: 'string' };
     }
     return {
       type: 'array',
@@ -258,8 +271,8 @@ function buildToolInputSchema(): Record<string, unknown> {
             required: keys,
             properties: fieldProperties,
           },
-          meaning: { type: ['string', 'null'] },
-          note: { type: ['string', 'null'] },
+          meaning: { type: 'string' },
+          note: { type: 'string' },
         },
       },
     };
@@ -283,7 +296,7 @@ function buildToolInputSchema(): Record<string, unknown> {
             'phrases',
           ],
           properties: {
-            lessonNumber: { type: ['integer', 'null'], minimum: 1 },
+            lessonNumber: { type: 'integer' },
             title: { type: 'string' },
             continuesPreviousBatch: { type: 'boolean' },
             nouns: rowSchemaFor('nouns'),
@@ -307,23 +320,23 @@ function buildInstruction(currentLesson: string | null, startsAtBookStart: boole
     // A page-range import opens mid-book, so the first pages can land inside a
     // lesson whose heading was never read.
     continuation =
-      'This batch starts partway through the book and no earlier pages were read, so it may open in the middle of a lesson. If these pages start with table rows before any lesson heading, put them in a first group titled from whatever heading or running header is visible, with continuesPreviousBatch=true and lessonNumber set only if the lesson number is actually printed on these pages.';
+      'This batch starts partway through the book and no earlier pages were read, so it may open in the middle of a lesson. If these pages start with table rows before any lesson heading, put them in a first group titled from whatever heading or running header is visible, with continuesPreviousBatch=true and lessonNumber 0 unless the lesson number is actually printed on these pages.';
   }
   return [
     'You are reading consecutive pages of "Kashf Al-Mufradaat", a printed Arabic vocabulary curriculum. Each page of the PDF was extracted as positioned text: one output line per visual line of the page, written as [y=...] followed by that line\'s pieces, each as [x=...] text. Higher y is higher on the page, and a line\'s pieces are already in Arabic reading order, right to left, so larger x comes first. Harakat often arrive as their own piece beside the letter they sit on; join them back onto the word.',
     continuation,
-    'The book repeats one structure per lesson: a heading like الدَّرْسُ الأَوَّلُ (report its ordinal as lessonNumber, 1 for الأول, 2 for الثاني...), lesson text (dialogues or reading passages, NOT vocabulary rows: skip it), then vocabulary tables.',
+    'The book repeats one structure per lesson: a heading like الدَّرْسُ الأَوَّلُ (report its ordinal as lessonNumber, 1 for الأول, 2 for الثاني..., and 0 for a group with no printed lesson number), lesson text (dialogues or reading passages, NOT vocabulary rows: skip it), then vocabulary tables.',
     "Every table column keeps its own band of x, and one table row is normally one output line. The column headers are the table's first line, so their x values say where each band sits: place each piece of a row in the band its x falls in, and never merge two columns into one value.",
     "An English meaning too long for its cell wraps onto its own short line just above or below the row it belongs to, sitting in the same x band. Join those fragments into that row's single meaning; a line holding only wrapped English is never a row of its own.",
     'Table types, recognized by their column headers:',
     '- Nouns: المفرد -> "arabic", الجمع الأول -> "plural1", الجمع الثاني -> "plural2", المعنى -> meaning (English).',
     '- Synonyms page: المرادف -> "synonym", its الجمع -> "synonymPlural", المضاد -> "antonym", its الجمع -> "antonymPlural". These columns extend the nouns of the SAME lesson: merge them into the nouns rows by row order when both tables have content, or skip the page when the table is blank.',
     '- Verbs: الماضي -> "past", الحرف -> "preposition", المضارع -> "present", الأمر -> "imperative", المصدر -> "masdar", اسم الفاعل -> "activeParticiple", اسم المفعول -> "passiveParticiple", and the English meaning column -> meaning.',
-    '- Expressions: التعبير -> "arabic" (a phrases row), المعنى -> meaning, الجملة (example sentence) -> note. Its three columns run right to left: التعبير farthest right, the English المعنى in the middle, الجملة farthest left. The row\'s English is the divider, so Arabic to the RIGHT of it is the expression and Arabic to the LEFT of it is the example sentence. The sentence normally quotes the expression inside a longer clause, which is exactly why it must never become "arabic": the card asks the expression alone. A row whose Arabic all sits right of the English has no sentence, so note is null. If a row carries no English, split it at the التعبير and الجملة header x values instead.',
+    '- Expressions: التعبير -> "arabic" (a phrases row), المعنى -> meaning, الجملة (example sentence) -> note. Its three columns run right to left: التعبير farthest right, the English المعنى in the middle, الجملة farthest left. The row\'s English is the divider, so Arabic to the RIGHT of it is the expression and Arabic to the LEFT of it is the example sentence. The sentence normally quotes the expression inside a longer clause, which is exactly why it must never become "arabic": the card asks the expression alone. A row whose Arabic all sits right of the English has no sentence, so note is empty. If a row carries no English, split it at the التعبير and الجملة header x values instead.',
     'Rules:',
     '- Copy Arabic EXACTLY as printed, preserving every haraka. Never normalize.',
-    '- Blank cells and lone dashes are null. Rows whose cells are all empty do not exist: the book leaves many tables blank for handwriting, skip them entirely.',
-    '- meaning is the English meaning; rows with no meaning column value still count when they have Arabic content, set meaning to null.',
+    '- Write blank cells and lone dashes as empty strings. Rows whose cells are all empty do not exist: the book leaves many tables blank for handwriting, skip them entirely.',
+    '- meaning is the English meaning; rows with no meaning column value still count when they have Arabic content, leave meaning empty.',
     '- Use one lessons[] group per lesson heading that appears in these pages, in reading order. Rows before the first heading go into a continuesPreviousBatch=true group.',
     '- Page numbers, decorative text, watermarks, and section dividers are not content.',
     '- Report anything ambiguous in warnings as short English strings.',
@@ -379,6 +392,7 @@ async function callAnthropicTool(request: ToolCallRequest): Promise<unknown> {
             name: request.toolName,
             description: request.description,
             input_schema: request.inputSchema,
+            strict: true,
           },
         ],
         tool_choice: { type: 'tool', name: request.toolName },
@@ -477,7 +491,7 @@ function buildVocalizeSchema(): Record<string, unknown> {
           additionalProperties: false,
           required: ['index', 'vocalized'],
           properties: {
-            index: { type: 'integer', minimum: 0 },
+            index: { type: 'integer' },
             vocalized: { type: 'string' },
           },
         },
