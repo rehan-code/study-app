@@ -620,10 +620,14 @@ Feature components live in `src/features/{study,quiz,scan,library}/`.
 Deck of one visible card: front shows `cardHeadline` (ArabicType.hero, centered) and nothing
 else, because the picture is a hint; tap flips to the back (the card image when
 `imageEnabled && aiImagesEnabled && aiImagePath`, meaning prominent, `cardDetailRows` table).
-`RefreshImageButton` sits in the back's top right corner as a bare icon, no box around it: it
-calls `generateCardImage` again and invalidates only the signed URL, since the new picture
-overwrites the same storage path. Its tap blocks the deck's tap (`blocksExternalGesture`), so
-pressing it replaces the picture instead of flipping the card. Swipe right = got it (success tint as it
+`RefreshImageButton` sits in the back's top right corner as a bare icon, no box around it,
+on every card with `imageEnabled && aiImagesEnabled`. On a card with a picture it is an
+arrow: it calls `generateCardImage` again and invalidates only the signed URL, since the new
+picture overwrites the same storage path. On a card without one it is sparkles: it makes the
+first picture and invalidates the card queries (including the Settings missing-pictures
+count). The session plays a snapshot of its cards, so `StudyDeck` keeps the paths made this
+session and overlays them, and the new picture shows at once. Its tap blocks the deck's tap
+(`blocksExternalGesture`), so pressing it makes a picture instead of flipping the card. Swipe right = got it (success tint as it
 moves), swipe left = not yet (accent tint); equivalent buttons below the deck plus an Undo
 button. Answers persist immediately via `applyReview` (fire-and-forget with error toast and
 undo-safe ordering); progress bar on top; completion screen with summary counts and a

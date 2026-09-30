@@ -6,7 +6,10 @@ import { Gesture, GestureDetector, type GestureType } from 'react-native-gesture
 
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
-import { invalidateCardImageUrl } from '@/features/library/query-invalidation';
+import {
+  invalidateAllCardQueries,
+  invalidateCardImageUrl,
+} from '@/features/library/query-invalidation';
 import { useTheme } from '@/hooks/use-theme';
 import { generateCardImage } from '@/lib/api';
 
@@ -16,27 +19,42 @@ const TOUCH_PADDING = Spacing.two;
 
 export interface RefreshImageButtonProps {
   cardId: string;
+  /** Replaces the current picture when true; makes the card's first one when false. */
+  hasImage: boolean;
   /** The deck's tap gesture. This one blocks it, so pressing the icon never flips the card. */
   deckTapGesture: GestureType;
+  /** Storage path of the picture now on the card. */
+  onImageReady: (path: string) => void;
 }
 
-/** Corner of the card back: replaces the card's picture with a freshly generated one. */
-export function RefreshImageButton({ cardId, deckTapGesture }: RefreshImageButtonProps) {
+/** Corner of the card back: makes the card a picture, or swaps its picture for a fresh one. */
+export function RefreshImageButton({
+  cardId,
+  hasImage,
+  deckTapGesture,
+  onImageReady,
+}: RefreshImageButtonProps) {
   const theme = useTheme();
   const queryClient = useQueryClient();
   const [pressed, setPressed] = useState(false);
 
-  const regenerate = useMutation({
+  const generate = useMutation({
     mutationFn: () => generateCardImage(cardId),
-    // A new picture overwrites the same storage path, so only a fresh signed URL shows it.
-    onSuccess: (result) => invalidateCardImageUrl(queryClient, result.path),
+    onSuccess: (result) => {
+      onImageReady(result.path);
+      // A new picture overwrites the same storage path, so only a fresh signed URL shows it.
+      // A first picture changes the card row itself, and the missing-pictures count with it.
+      return hasImage
+        ? invalidateCardImageUrl(queryClient, result.path)
+        : invalidateAllCardQueries(queryClient);
+    },
   });
 
-  const replaceImage = () => {
-    if (regenerate.isPending) {
+  const makeImage = () => {
+    if (generate.isPending) {
       return;
     }
-    regenerate.mutate();
+    generate.mutate();
   };
 
   const tap = Gesture.Tap()
@@ -52,7 +70,7 @@ export function RefreshImageButton({ cardId, deckTapGesture }: RefreshImageButto
     })
     .onEnd((_event, success) => {
       if (success) {
-        replaceImage();
+        makeImage();
       }
     });
 
@@ -62,22 +80,26 @@ export function RefreshImageButton({ cardId, deckTapGesture }: RefreshImageButto
         <View
           accessible
           accessibilityRole="button"
-          accessibilityLabel="Make a new picture"
-          accessibilityState={{ busy: regenerate.isPending }}
+          accessibilityLabel={hasImage ? 'Make a new picture' : 'Make a picture'}
+          accessibilityState={{ busy: generate.isPending }}
           // VoiceOver activation never reaches the gesture handler.
-          onAccessibilityTap={replaceImage}
+          onAccessibilityTap={makeImage}
           style={[styles.corner, { opacity: pressed ? 0.4 : 1 }]}
         >
-          {regenerate.isPending ? (
+          {generate.isPending ? (
             <ActivityIndicator size="small" color={theme.textSecondary} />
           ) : (
-            <SymbolView name="arrow.clockwise" size={ICON_SIZE} tintColor={theme.textSecondary} />
+            <SymbolView
+              name={hasImage ? 'arrow.clockwise' : 'sparkles'}
+              size={ICON_SIZE}
+              tintColor={theme.textSecondary}
+            />
           )}
         </View>
       </GestureDetector>
-      {regenerate.isError && (
+      {generate.isError && (
         <ThemedText type="small" themeColor="danger" style={styles.error}>
-          {regenerate.error.message}
+          {generate.error.message}
         </ThemedText>
       )}
     </>

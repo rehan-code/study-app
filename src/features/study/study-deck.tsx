@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from 'react';
 import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector, type GestureType } from 'react-native-gesture-handler';
 import Animated, {
@@ -74,15 +82,20 @@ function CardFront({ card }: { card: Card }) {
   );
 }
 
+interface ImageButtonHooks {
+  deckTapGesture: GestureType;
+  onImageReady: (cardId: string, path: string) => void;
+}
+
 function CardBack({
   card,
   showImages,
-  deckTapGesture,
+  imageButton,
 }: {
   card: Card;
   showImages: boolean;
-  /** Left out on a card that is flying away: its picture is no longer worth replacing. */
-  deckTapGesture?: GestureType;
+  /** Left out on a card that is flying away: its picture is no longer worth making. */
+  imageButton?: ImageButtonHooks;
 }) {
   const theme = useTheme();
   const rows = cardDetailRows(card);
@@ -97,8 +110,15 @@ function CardBack({
           aspectRatio={CARD_IMAGE_RATIO}
         />
       )}
-      {showsImage && deckTapGesture !== undefined && (
-        <RefreshImageButton cardId={card.id} deckTapGesture={deckTapGesture} />
+      {showImages && card.imageEnabled && imageButton !== undefined && (
+        <RefreshImageButton
+          cardId={card.id}
+          hasImage={showsImage}
+          deckTapGesture={imageButton.deckTapGesture}
+          onImageReady={(path) => {
+            imageButton.onImageReady(card.id, path);
+          }}
+        />
       )}
       <ThemedText type="subtitle" style={styles.centeredText}>
         {card.meaning}
@@ -278,12 +298,14 @@ function InteractiveCard({
   showImages,
   interactive,
   onCommit,
+  onImageReady,
   ref,
 }: {
   card: Card;
   showImages: boolean;
   interactive: boolean;
   onCommit: CommitAnswer;
+  onImageReady: (cardId: string, path: string) => void;
   ref?: Ref<InteractiveCardHandle>;
 }) {
   const theme = useTheme();
@@ -377,8 +399,12 @@ function InteractiveCard({
           pointerEvents={isBack ? 'auto' : 'none'}
           style={[styles.face, styles.absoluteFace, faceColors, backFlipStyle]}
         >
-          {/* The back's refresh icon blocks this tap, so pressing it never flips the card. */}
-          <CardBack card={card} showImages={showImages} deckTapGesture={tap} />
+          {/* The back's picture icon blocks this tap, so pressing it never flips the card. */}
+          <CardBack
+            card={card}
+            showImages={showImages}
+            imageButton={{ deckTapGesture: tap, onImageReady }}
+          />
         </Animated.View>
         <Animated.View pointerEvents="none" style={[styles.overlayLayer, gotItOverlayStyle]}>
           <AnswerOverlay label="Got it" softColor="successSoft" strongColor="success" />
@@ -402,13 +428,25 @@ export function StudyDeck({
   const theme = useTheme();
   const [ghost, setGhost] = useState<GhostFlight | null>(null);
   const interactiveRef = useRef<InteractiveCardHandle>(null);
+  // The session plays a snapshot of its cards, so a picture made mid-session
+  // would otherwise stay hidden until the next session loads the card again.
+  const [madeImages, setMadeImages] = useState<ReadonlyMap<string, string>>(() => new Map());
+
+  const recordMadeImage = useCallback((cardId: string, path: string) => {
+    setMadeImages((previous) => new Map(previous).set(cardId, path));
+  }, []);
+
+  const shownCard = useMemo(() => {
+    const madePath = madeImages.get(card.id);
+    return madePath === undefined ? card : { ...card, aiImagePath: madePath };
+  }, [card, madeImages]);
 
   const launchGhost = useCallback<CommitAnswer>(
     (result, startX, startY, showBack) => {
-      setGhost({ card, showBack, result, startX, startY });
+      setGhost({ card: shownCard, showBack, result, startX, startY });
       onAnswer(result);
     },
-    [card, onAnswer],
+    [shownCard, onAnswer],
   );
 
   const clearGhost = useCallback(() => {
@@ -442,10 +480,11 @@ export function StudyDeck({
       <InteractiveCard
         key={resetKey}
         ref={interactiveRef}
-        card={card}
+        card={shownCard}
         showImages={showImages}
         interactive={ghost === null}
         onCommit={launchGhost}
+        onImageReady={recordMadeImage}
       />
       {ghost !== null && <GhostCard flight={ghost} showImages={showImages} onDone={clearGhost} />}
     </View>
