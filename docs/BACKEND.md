@@ -144,7 +144,9 @@ curl -s -X POST "$SUPABASE_URL/functions/v1/generate-card-image" \
 ```
 
 With a real card id (from the `cards` table), success responds
-`{"path":"<userId>/<cardId>.jpg"}` and fills the card's `ai_image_path`.
+`{"path":"<userId>/<cardId>.jpg"}` and fills the card's `ai_image_path`. An
+optional `"idea":"a cat asleep on a red cushion"` in the body tells the scene
+writer what the learner wants drawn; the card-image rules still apply to it.
 
 ### import-pdf-batch
 

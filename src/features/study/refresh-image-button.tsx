@@ -10,6 +10,7 @@ import {
   invalidateAllCardQueries,
   invalidateCardImageUrl,
 } from '@/features/library/query-invalidation';
+import { NewPictureDialog } from '@/features/study/new-picture-dialog';
 import { useTheme } from '@/hooks/use-theme';
 import { generateCardImage } from '@/lib/api';
 
@@ -27,7 +28,11 @@ export interface RefreshImageButtonProps {
   onImageReady: (path: string) => void;
 }
 
-/** Corner of the card back: makes the card a picture, or swaps its picture for a fresh one. */
+/**
+ * Corner of the card back: makes the card a picture, or swaps its picture for a
+ * fresh one. Pressing it asks first, so the learner can type an idea for the
+ * picture or just confirm the usual one.
+ */
 export function RefreshImageButton({
   cardId,
   hasImage,
@@ -37,9 +42,10 @@ export function RefreshImageButton({
   const theme = useTheme();
   const queryClient = useQueryClient();
   const [pressed, setPressed] = useState(false);
+  const [asking, setAsking] = useState(false);
 
   const generate = useMutation({
-    mutationFn: () => generateCardImage(cardId),
+    mutationFn: (idea: string | null) => generateCardImage(cardId, idea),
     onSuccess: (result) => {
       onImageReady(result.path);
       // A new picture overwrites the same storage path, so only a fresh signed URL shows it.
@@ -50,11 +56,16 @@ export function RefreshImageButton({
     },
   });
 
-  const makeImage = () => {
+  const ask = () => {
     if (generate.isPending) {
       return;
     }
-    generate.mutate();
+    setAsking(true);
+  };
+
+  const makeImage = (idea: string | null) => {
+    setAsking(false);
+    generate.mutate(idea);
   };
 
   const tap = Gesture.Tap()
@@ -70,7 +81,7 @@ export function RefreshImageButton({
     })
     .onEnd((_event, success) => {
       if (success) {
-        makeImage();
+        ask();
       }
     });
 
@@ -83,7 +94,7 @@ export function RefreshImageButton({
           accessibilityLabel={hasImage ? 'Make a new picture' : 'Make a picture'}
           accessibilityState={{ busy: generate.isPending }}
           // VoiceOver activation never reaches the gesture handler.
-          onAccessibilityTap={makeImage}
+          onAccessibilityTap={ask}
           style={[styles.corner, { opacity: pressed ? 0.4 : 1 }]}
         >
           {generate.isPending ? (
@@ -102,6 +113,14 @@ export function RefreshImageButton({
           {generate.error.message}
         </ThemedText>
       )}
+      <NewPictureDialog
+        visible={asking}
+        hasImage={hasImage}
+        onClose={() => {
+          setAsking(false);
+        }}
+        onSubmit={makeImage}
+      />
     </>
   );
 }

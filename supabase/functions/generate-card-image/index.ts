@@ -39,7 +39,14 @@ const MAX_ATTEMPTS = 4;
 const CHECK_TOOL_NAME = 'report_image_problems';
 const SCENE_TOOL_NAME = 'describe_scene';
 
-const requestSchema = z.object({ cardId: z.uuid() });
+// The idea is the learner's own words for the picture they want, typed on the
+// card. It is capped because it is pasted into the scene writer's prompt.
+const MAX_IDEA_LENGTH = 300;
+
+const requestSchema = z.object({
+  cardId: z.uuid(),
+  idea: z.string().trim().max(MAX_IDEA_LENGTH).optional(),
+});
 
 const cardRecordSchema = z.object({
   id: z.string(),
@@ -199,9 +206,16 @@ const SCENE_TOOL_SCHEMA = {
   },
 } as const;
 
+/**
+ * The learner's idea goes to the scene writer rather than straight into the
+ * image prompt, so the picture they asked for still comes out in the card
+ * style and inside the character rules: a woman they mention is drawn in a
+ * hijab, faces stay blank, and there is no scenery around the subject.
+ */
 function sceneRequest(
   card: CardRecord,
   palette: Palette,
+  idea: string | null,
   rejectedNotes: readonly string[],
 ): string {
   const lines = [SCENE_INSTRUCTION, ''];
@@ -214,6 +228,16 @@ function sceneRequest(
     `Meaning: ${card.meaning.trim()}`,
     `Palette: ${palette.colours}`,
   );
+  if (idea !== null) {
+    lines.push(
+      '',
+      `The learner has asked for this picture: "${idea}"`,
+      'Draw what they describe instead of choosing your own scene, as long as it still shows',
+      'the meaning. Keep every rule above while doing so: the composition, the character',
+      'rules (a woman or girl they mention wears a hijab and a long loose dress; every face is',
+      'blank) and the colours.',
+    );
+  }
   if (rejectedNotes.length > 0) {
     lines.push(
       '',
@@ -262,8 +286,18 @@ function buildPrompt(scene: Scene, palette: Palette): string {
   return lines.join(' ');
 }
 
+/**
+ * Guesses whether a learner's idea puts a person in the picture, only for the
+ * fallback when the scene writer could not run and nothing else can say.
+ */
+const CHARACTER_WORDS =
+  /\b(man|men|boy|boys|woman|women|girl|girls|person|people|child|children|kid|kids|someone|teacher|student|father|mother|friend|friends)\b/i;
+
 /** Used when no scene could be written, so the card still gets a picture. */
-function fallbackScene(card: CardRecord): Scene {
+function fallbackScene(card: CardRecord, idea: string | null): Scene {
+  if (idea !== null) {
+    return { text: idea.replace(/\.+$/, ''), hasCharacters: CHARACTER_WORDS.test(idea) };
+  }
   const meaning = card.meaning.trim();
   if (card.type === 'verb') {
     return { text: `a man in the middle of the action ${meaning}`, hasCharacters: true };
@@ -505,6 +539,7 @@ async function callClaudeTool(call: ClaudeToolCall): Promise<unknown> {
 async function writeScene(
   card: CardRecord,
   palette: Palette,
+  idea: string | null,
   rejectedNotes: readonly string[],
 ): Promise<Scene | null> {
   const input = await callClaudeTool({
@@ -517,7 +552,7 @@ async function writeScene(
       description: 'Give the one scene the illustrator should draw for this flashcard.',
       input_schema: SCENE_TOOL_SCHEMA,
     },
-    content: [{ type: 'text', text: sceneRequest(card, palette, rejectedNotes) }],
+    content: [{ type: 'text', text: sceneRequest(card, palette, idea, rejectedNotes) }],
   });
   if (input === null) {
     return null;
@@ -583,15 +618,16 @@ async function checkImage(image: GeneratedImage): Promise<CheckResult | null> {
  * composition. fal.ai failures
  * propagate immediately: only a broken rule drives a retry.
  */
-async function generateCleanImage(card: CardRecord): Promise<GeneratedImage> {
+async function generateCleanImage(card: CardRecord, idea: string | null): Promise<GeneratedImage> {
   const palette = pickPalette();
   const rejectedNotes: string[] = [];
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-    const scene = (await writeScene(card, palette, rejectedNotes)) ?? fallbackScene(card);
+    const scene =
+      (await writeScene(card, palette, idea, rejectedNotes)) ?? fallbackScene(card, idea);
     const image = await generateImage(buildPrompt(scene, palette));
     const check = await checkImage(image);
     if (!check || !breaksARule(check)) {
-      console.log('generate-card-image: drew', { cardId: card.id, attempt, scene });
+      console.log('generate-card-image: drew', { cardId: card.id, attempt, idea, scene });
       return image;
     }
     console.warn('generate-card-image: discarded an image that broke a rule', {
@@ -633,6 +669,8 @@ Deno.serve(async (req) => {
     return errorResponse('A valid card id is required.', 400);
   }
   const { cardId } = parsedBody.data;
+  // The app sends the field as typed; a blank one means the usual picture.
+  const idea = parsedBody.data.idea ? parsedBody.data.idea : null;
 
   const { data: cardRow, error: cardError } = await supabase
     .from('cards')
@@ -656,7 +694,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const accepted = await generateCleanImage(card.data);
+    const accepted = await generateCleanImage(card.data, idea);
     const image = (await cutOut(accepted)) ?? accepted;
     // A transparent PNG keeps the .jpg name on purpose: the installed app and
     // any study session in progress hold this path, and storage serves each

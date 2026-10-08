@@ -23,6 +23,7 @@ export interface TextFieldProps {
   autoCapitalize?: TextInputProps['autoCapitalize'];
   onBlur?: () => void;
   textAlign?: TextInputProps['textAlign'];
+  maxLength?: number;
   /** Pairs with an `<InputAccessoryView>`; number pads have no return key. */
   inputAccessoryViewID?: string;
 }
@@ -40,6 +41,7 @@ export function TextField({
   autoCapitalize,
   onBlur,
   textAlign,
+  maxLength,
   inputAccessoryViewID,
 }: TextFieldProps) {
   const theme = useTheme();
@@ -60,6 +62,7 @@ export function TextField({
         autoCapitalize={autoCapitalize}
         onBlur={onBlur}
         textAlign={textAlign}
+        maxLength={maxLength}
         inputAccessoryViewID={inputAccessoryViewID}
         autoCorrect={!rtl && !secureTextEntry}
         style={[

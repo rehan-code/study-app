@@ -66,9 +66,14 @@ export async function parseScan(scanId: string): Promise<ParsedScan> {
   return parsed.data.parsed;
 }
 
-export async function generateCardImage(cardId: string): Promise<{ path: string }> {
+/** `idea` is the learner's own words for the picture; null leaves the scene to the server. */
+export async function generateCardImage(
+  cardId: string,
+  idea: string | null = null,
+): Promise<{ path: string }> {
   const fallback = "Couldn't create an image for this card. Please try again.";
-  const data = await invokeEdgeFunction('generate-card-image', { cardId }, fallback);
+  const body: Record<string, string> = idea === null ? { cardId } : { cardId, idea };
+  const data = await invokeEdgeFunction('generate-card-image', body, fallback);
   const parsed = generateCardImageResponseSchema.safeParse(data);
   if (!parsed.success) {
     throw new Error(fallback);

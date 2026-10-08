@@ -383,7 +383,10 @@ fetch+arrayBuffer), upload jpeg with contentType to `scans/${userId}/${makeStora
 
 ```ts
 export async function parseScan(scanId: string): Promise<ParsedScan>; // invokes 'parse-scan'
-export async function generateCardImage(cardId: string): Promise<{ path: string }>; // invokes 'generate-card-image'
+export async function generateCardImage(
+  cardId: string,
+  idea?: string | null,
+): Promise<{ path: string }>; // invokes 'generate-card-image'
 ```
 
 Use `getSupabase().functions.invoke(name, { body })`. Non-2xx or `{ error }` payloads throw
@@ -533,7 +536,9 @@ output with the contract schema, persist `parsed_rows` + status `parsed`, return
 
 ### generate-card-image
 
-Request `{ cardId: string }`. Load card (404 if missing). Build the picture in two steps:
+Request `{ cardId: string, idea?: string }`, where `idea` is the learner's own words for
+the picture (up to 300 characters; blank means none). Load card (404 if missing). Build the
+picture in two steps:
 
 - _Scene._ Claude (`ANTHROPIC_API_KEY`; model from `IMAGE_SCENE_MODEL`, default
   `claude-haiku-4-5-20251001`) gets the card's Arabic word, kind (verb, noun or adjective,
@@ -542,9 +547,13 @@ Request `{ cardId: string }`. Load card (404 if missing). Build the picture in t
   alone with nobody holding or using it (a body part by itself: a foot is just a foot),
   verbs a man or boy caught mid-action, abstract words the everyday situation that shows
   them, phrases the social moment where they are said. Without this step the image model got
-  a bare gloss ("To complete") and drew abstract blobs for most verbs. A scene writer that
-  cannot run logs and falls back to a plain scene built from the meaning, so the card still
-  gets a picture. Each accepted scene is logged (`generate-card-image: drew`).
+  a bare gloss ("To complete") and drew abstract blobs for most verbs. A learner's `idea`
+  goes to the scene writer too, never straight into the image prompt: it is told to draw
+  what they describe while keeping every rule (composition, hijab, blank faces, palette),
+  so the picture they asked for still comes out in the card style. A scene writer that
+  cannot run logs and falls back to a plain scene built from the meaning, or to the idea
+  as written when there is one, so the card still gets a picture. Each accepted scene is
+  logged with the idea (`generate-card-image: drew`).
 - _Style._ The scene is wrapped in a toy-like stylized 3D style: soft, rounded, chunky
   forms with smooth matte surfaces and the clean geometry and pastel gradients of
   minimalist isometric art. Only when `hasCharacters` is true does it add characters with
@@ -624,13 +633,17 @@ Deck of one visible card: front shows `cardHeadline` (ArabicType.hero, centered)
 else, because the picture is a hint; tap flips to the back (the card image when
 `imageEnabled && aiImagesEnabled && aiImagePath`, meaning prominent, `cardDetailRows` table).
 `RefreshImageButton` sits in the back's top right corner as a bare icon, no box around it,
-on every card with `imageEnabled && aiImagesEnabled`. On a card with a picture it is an
-arrow: it calls `generateCardImage` again and invalidates only the signed URL, since the new
-picture overwrites the same storage path. On a card without one it is sparkles: it makes the
-first picture and invalidates the card queries (including the Settings missing-pictures
+on every card with `imageEnabled && aiImagesEnabled`. Pressing it opens `NewPictureDialog`
+(a `ModalScaffold` with an optional multiline idea field, not focused on open) whose one
+action makes the picture: "Draw my idea" when something is typed, which sends the text as
+`idea`, or the usual picture when the field is blank. On a card with a picture the icon is
+an arrow: it calls `generateCardImage` again and invalidates only the signed URL, since the
+new picture overwrites the same storage path. On a card without one it is sparkles: it makes
+the first picture and invalidates the card queries (including the Settings missing-pictures
 count). The session plays a snapshot of its cards, so `StudyDeck` keeps the paths made this
 session and overlays them, and the new picture shows at once. Its tap blocks the deck's tap
-(`blocksExternalGesture`), so pressing it makes a picture instead of flipping the card. Swipe right = got it (success tint as it
+(`blocksExternalGesture`), so pressing it asks for a picture instead of flipping the card.
+The card detail screen's picture section still regenerates directly. Swipe right = got it (success tint as it
 moves), swipe left = not yet (accent tint); equivalent buttons below the deck plus an Undo
 button. Answers persist immediately via `applyReview` (fire-and-forget with error toast and
 undo-safe ordering); progress bar on top; completion screen with summary counts and a
