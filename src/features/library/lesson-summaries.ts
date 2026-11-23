@@ -55,3 +55,7 @@ export function buildLessonSummaries(
 export function cardCountLabel(total: number): string {
   return total === 1 ? '1 card' : `${total} cards`;
 }
+
+export function matchCountLabel(total: number): string {
+  return total === 1 ? '1 match' : `${total} matches`;
+}

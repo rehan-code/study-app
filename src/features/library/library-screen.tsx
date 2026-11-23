@@ -4,6 +4,8 @@ import { SymbolView } from 'expo-symbols';
 import { Fragment, useCallback, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { buildCardSearchIndex, searchCards } from '@/domain/card-search';
+
 import { BottomTabInset, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { listCards, listLessons, queryKeys } from '@/lib/queries';
@@ -14,10 +16,16 @@ import { ErrorState } from '@/components/error-state';
 import { ListRow } from '@/components/list-row';
 import { LoadingState } from '@/components/loading-state';
 import { Screen } from '@/components/screen';
+import { SearchField } from '@/components/search-field';
 import { Surface } from '@/components/surface';
 import { ThemedText } from '@/components/themed-text';
-import { buildLessonSummaries, cardCountLabel } from '@/features/library/lesson-summaries';
+import {
+  buildLessonSummaries,
+  cardCountLabel,
+  matchCountLabel,
+} from '@/features/library/lesson-summaries';
 import { ListDivider } from '@/features/library/list-divider';
+import { SearchResults } from '@/features/library/search-results';
 
 export function LibraryScreen() {
   const router = useRouter();
@@ -25,6 +33,7 @@ export function LibraryScreen() {
   const lessonsQuery = useQuery({ queryKey: queryKeys.lessons, queryFn: listLessons });
   const cardsQuery = useQuery({ queryKey: queryKeys.cards([]), queryFn: () => listCards([]) });
   const [refreshing, setRefreshing] = useState(false);
+  const [query, setQuery] = useState('');
 
   // TanStack's refetch has a stable identity, keeping the focus effect from looping.
   const { refetch: refetchLessons } = lessonsQuery;
@@ -46,6 +55,14 @@ export function LibraryScreen() {
     }
     return buildLessonSummaries(lessonsQuery.data, cardsQuery.data, new Date());
   }, [lessonsQuery.data, cardsQuery.data]);
+
+  const searchIndex = useMemo(() => buildCardSearchIndex(cardsQuery.data ?? []), [cardsQuery.data]);
+  const hits = useMemo(() => searchCards(searchIndex, query), [searchIndex, query]);
+  const lessonNamesById = useMemo(
+    () => new Map((lessonsQuery.data ?? []).map((lesson) => [lesson.id, lesson.name])),
+    [lessonsQuery.data],
+  );
+  const searching = query.trim() !== '';
 
   if (lessonsQuery.isPending || cardsQuery.isPending) {
     return (
@@ -99,6 +116,9 @@ export function LibraryScreen() {
     <Screen padded={false}>
       <ScrollView
         contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.primary} />
         }
@@ -106,34 +126,45 @@ export function LibraryScreen() {
         <View style={styles.headerRow}>
           <ThemedText type="subtitle">Library</ThemedText>
           <Text style={[styles.totalStat, { color: theme.textSecondary }]}>
-            {cardCountLabel(totalCards)}
+            {searching ? matchCountLabel(hits.length) : cardCountLabel(totalCards)}
           </Text>
         </View>
-        <Surface padded={false}>
-          {summaries.map((summary, index) => (
-            <Fragment key={summary.lessonId}>
-              {index > 0 && <ListDivider />}
-              <ListRow
-                title={summary.name}
-                subtitle={cardCountLabel(summary.total)}
-                onPress={() => {
-                  router.push(`/lesson/${summary.lessonId}`);
-                }}
-                right={
-                  <View style={styles.rowRight}>
-                    {summary.due > 0 && <Badge label={`${summary.due} due`} tone="accent" />}
-                    <SymbolView
-                      name="chevron.right"
-                      size={14}
-                      weight="semibold"
-                      tintColor={theme.textSecondary}
-                    />
-                  </View>
-                }
-              />
-            </Fragment>
-          ))}
-        </Surface>
+        <SearchField value={query} onChangeText={setQuery} placeholder="Search Arabic or English" />
+        {searching ? (
+          <SearchResults
+            hits={hits}
+            lessonNamesById={lessonNamesById}
+            onOpenCard={(cardId) => {
+              router.push(`/card/${cardId}`);
+            }}
+          />
+        ) : (
+          <Surface padded={false}>
+            {summaries.map((summary, index) => (
+              <Fragment key={summary.lessonId}>
+                {index > 0 && <ListDivider />}
+                <ListRow
+                  title={summary.name}
+                  subtitle={cardCountLabel(summary.total)}
+                  onPress={() => {
+                    router.push(`/lesson/${summary.lessonId}`);
+                  }}
+                  right={
+                    <View style={styles.rowRight}>
+                      {summary.due > 0 && <Badge label={`${summary.due} due`} tone="accent" />}
+                      <SymbolView
+                        name="chevron.right"
+                        size={14}
+                        weight="semibold"
+                        tintColor={theme.textSecondary}
+                      />
+                    </View>
+                  }
+                />
+              </Fragment>
+            ))}
+          </Surface>
+        )}
       </ScrollView>
     </Screen>
   );

@@ -28,7 +28,7 @@ const LOOKALIKE_LETTERS: Record<string, string> = {
 };
 
 /** Mirror of arabicSkeleton in supabase/functions/_shared/vocalize.ts. */
-function arabicSkeleton(text: string): string {
+export function arabicSkeleton(text: string): string {
   const letters = text.normalize('NFKC').replace(COMBINING_MARK, '').replace(TATWEEL_AND_SPACE, '');
   let skeleton = '';
   for (const letter of letters) {

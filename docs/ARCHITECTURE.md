@@ -275,6 +275,36 @@ A mirror lives at `supabase/functions/_shared/word-key.ts` over raw DB rows (`wo
 `studiedProgressByWord`, `startingProgress`) because Deno cannot import from `src/`. The
 mirror's test asserts the two sides produce identical keys; keep them in sync.
 
+### src/domain/card-search.ts
+
+```ts
+export type CardSearchIndex; // opaque: every card's text, folded once
+export interface CardSearchHit {
+  card: Card;
+  matchedForm: CardDetailRow | null; // set when only another form matched
+}
+export function buildCardSearchIndex(cards: readonly Card[]): CardSearchIndex;
+export function searchCards(index: CardSearchIndex, query: string): CardSearchHit[];
+```
+
+Rules: the query and the cards are compared in one folded form, so a word is found however
+it is typed. Folding is `arabicSkeleton` (word-key.ts: no harakat, tatweel or font
+lookalikes) plus lowercase, plus the spellings a keyboard blurs: every hamza seat reads as
+its bare letter (`أ إ آ ٱ` as `ا`, `ؤ` as `و`, `ئ` as `ي`), `ى` as `ي` and `ة` as `ه`. Word
+identity keeps those apart on purpose; search must not. Text splits into words on spaces and
+punctuation, and a card matches when EVERY query word sits inside some word of it, in any
+order and in either language.
+
+What is searched: the headline (`cardHeadline`, so a verb's preposition counts), the meaning,
+and the word's other forms (plurals, present tense, masdar, synonym and so on). Notes are
+not. Results are ranked by the weakest query word: the query is the whole headline or
+meaning, then whole words, word starts, inside a word, and last a match that needed another
+form; ties keep collection order. A hit that needed another form names it in `matchedForm`
+so the list can show why the card is there. A query with no letters or digits finds nothing.
+
+The index exists because folding is the expensive part: it is built once per card list and
+each keystroke then only compares strings.
+
 ## Lib contracts
 
 ### src/lib/supabase.ts
@@ -612,7 +642,7 @@ Two mechanisms enforce the rules:
 | `src/app/(auth)/sign-in.tsx`   | Email + password sign in with a sign-up toggle. Friendly errors, loading state, email-confirmation notice after sign up.                                                                                                                               |
 | `src/app/(tabs)/_layout.tsx`   | Tabs: Study (index), Library, Scan, Settings. NativeTabs with SF symbol icons if supported (verify against node_modules/expo-router types), otherwise classic Tabs with expo-symbols icons.                                                            |
 | `src/app/(tabs)/index.tsx`     | Home: greeting, due/new counts for the current filter, lesson filter chips (all lessons + NO_LESSON_ID), Start studying button, Quiz button, empty states pointing to the Scan tab.                                                                    |
-| `src/app/(tabs)/library.tsx`   | Lessons with card counts (plus a "No lesson" group), tap into lesson detail.                                                                                                                                                                           |
+| `src/app/(tabs)/library.tsx`   | Lessons with card counts (plus a "No lesson" group), tap into lesson detail. A search field over every card, in Arabic or English (see Library search UX).                                                                                             |
 | `src/app/(tabs)/scans.tsx`     | Scan history list (kind, pages, status badge, date) + New scan button. Tap: parsed -> review, failed -> error + retry parse, reviewed -> summary, uploaded/parsing -> progress.                                                                        |
 | `src/app/(tabs)/settings.tsx`  | Account (email, sign out), AI images toggle, missing-pictures count with a "Make them" action (`useMissingCardImages`), new-cards-per-session stepper, app version.                                                                                    |
 | `src/app/study/session.tsx`    | Flashcard session for the current filter (modal, full screen).                                                                                                                                                                                         |
@@ -626,6 +656,21 @@ Two mechanisms enforce the rules:
 | `src/app/+not-found.tsx`       | Friendly fallback linking home.                                                                                                                                                                                                                        |
 
 Feature components live in `src/features/{study,quiz,scan,library}/`.
+
+### Library search UX (src/features/library)
+
+The Library tab already loads every card for its counts, so search runs on the device over
+that list (`searchCards`); there is no search request. `SearchField` sits under the header
+and, while it holds text, `SearchResults` replaces the lesson list and the header's card
+count becomes the match count. It covers every card in the library, never-studied ones
+included. Each result is a `CardListRow` with its lesson as a badge, plus the matched form
+("First plural" and the plural) when the word was found through one. Tapping opens the card.
+The field stays mounted across both states and the tab stays mounted behind a pushed card,
+so coming back from a card returns to the same results.
+
+Only the first 50 results are drawn, with a line saying so: a one-letter query matches most
+of the collection, and drawing every row on each keystroke stalls typing. No match shows an
+empty state that does not echo the query, since Arabic may not go through a plain `Text`.
 
 ### Study session UX (src/features/study)
 

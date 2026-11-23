@@ -5,6 +5,7 @@ import type { Lesson } from '@/domain/lessons';
 import {
   buildLessonSummaries,
   cardCountLabel,
+  matchCountLabel,
   NO_LESSON_NAME,
 } from '@/features/library/lesson-summaries';
 import { NO_LESSON_ID } from '@/lib/queries';
@@ -107,5 +108,13 @@ describe('cardCountLabel', () => {
     expect(cardCountLabel(0)).toBe('0 cards');
     expect(cardCountLabel(1)).toBe('1 card');
     expect(cardCountLabel(12)).toBe('12 cards');
+  });
+});
+
+describe('matchCountLabel', () => {
+  it('pluralizes correctly', () => {
+    expect(matchCountLabel(0)).toBe('0 matches');
+    expect(matchCountLabel(1)).toBe('1 match');
+    expect(matchCountLabel(12)).toBe('12 matches');
   });
 });
