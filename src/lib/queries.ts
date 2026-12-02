@@ -1,7 +1,13 @@
 import { File, UploadType } from 'expo-file-system';
 import { z } from 'zod';
 
-import { cardFromRow, type Card, type CardFields, type ScanKind } from '@/domain/cards';
+import {
+  cardFromRow,
+  type Card,
+  type CardFields,
+  type CardType,
+  type ScanKind,
+} from '@/domain/cards';
 import {
   compareLessons,
   lessonFromRow,
@@ -284,14 +290,15 @@ async function getOrCreateLessonId(name: string): Promise<string> {
   return lessonFromRow(existing).id;
 }
 
-async function resolveLessonIds(drafts: readonly ReviewDraft[]): Promise<Map<string, string>> {
+/** Lesson ids keyed by `lessonNameKey`, creating any named lesson that does not exist yet. */
+async function resolveLessonIds(names: readonly (string | null)[]): Promise<Map<string, string>> {
   const lessons = await listLessons();
   const idsByKey = new Map<string, string>();
   for (const lesson of lessons) {
     idsByKey.set(lessonNameKey(lesson.name), lesson.id);
   }
   const missing = missingLessonNames(
-    drafts.map((draft) => draft.lessonName),
+    names,
     lessons.map((lesson) => lesson.name),
   );
   for (const name of missing) {
@@ -310,7 +317,7 @@ export async function saveReviewedCards(
   if (problems.length > 0) {
     throw new Error(describeDraftProblem(problems[0]));
   }
-  const lessonIdsByKey = await resolveLessonIds(included);
+  const lessonIdsByKey = await resolveLessonIds(included.map((draft) => draft.lessonName));
   // A word already in the collection keeps the progress it has earned, so the
   // same word met again in another lesson is not studied from scratch.
   const studied = studiedProgressByWord(await listCards([]));
@@ -357,6 +364,48 @@ export async function saveReviewedCards(
     raise('finish the review', statusError);
   }
   return { created: rows.length, cardIds };
+}
+
+export interface NewCardInput {
+  type: CardType;
+  fields: CardFields;
+  meaning: string;
+  /** Created when no lesson has this name yet; null leaves the card without a lesson. */
+  lessonName: string | null;
+}
+
+const insertedCardIdSchema = z.object({ id: z.string() });
+
+/** Saves one card typed in by hand and returns its id. */
+export async function createCard(input: NewCardInput): Promise<string> {
+  const lessonName = input.lessonName?.trim() ?? '';
+  let lessonId: string | null = null;
+  if (lessonName !== '') {
+    const idsByKey = await resolveLessonIds([lessonName]);
+    lessonId = idsByKey.get(lessonNameKey(lessonName)) ?? null;
+  }
+  // Same rule as the scan and book imports: a word already studied under
+  // another lesson keeps its progress rather than arriving new.
+  const studied = studiedProgressByWord(await listCards([]));
+  const { data, error } = await getSupabase()
+    .from('cards')
+    .insert({
+      type: input.type,
+      fields: input.fields,
+      meaning: input.meaning,
+      lesson_id: lessonId,
+      ...srsColumns(startingSrs(studied, input, new Date())),
+    })
+    .select('id')
+    .single();
+  if (error !== null) {
+    raise('save the word', error);
+  }
+  const parsed = insertedCardIdSchema.safeParse(data);
+  if (!parsed.success) {
+    raise('save the word', { message: 'insert returned an unexpected row' });
+  }
+  return parsed.data.id;
 }
 
 /** A whole book is far too big to size up in a progress-free wait. */

@@ -73,6 +73,7 @@ export default function RootLayout() {
               <Stack.Screen name="scan/import-pdf" />
               <Stack.Screen name="scan/[id]/review" />
               <Stack.Screen name="lesson/[id]" />
+              <Stack.Screen name="card/new" />
               <Stack.Screen name="card/[id]" />
             </Stack.Protected>
           </Stack>

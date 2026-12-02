@@ -4,7 +4,7 @@
 # docs/BACKEND.md).
 project_id = "arabic-study"
 
-# Both edge functions require a signed-in user's JWT. Requests without a valid
+# Every edge function requires a signed-in user's JWT. Requests without a valid
 # token are rejected before the function runs; inside the function, all data
 # access goes through the caller's RLS policies.
 [functions.parse-scan]
@@ -14,4 +14,7 @@ verify_jwt = true
 verify_jwt = true
 
 [functions.import-pdf-batch]
+verify_jwt = true
+
+[functions.fill-word]
 verify_jwt = true

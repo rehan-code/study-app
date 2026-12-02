@@ -9,7 +9,7 @@
 #      ANTHROPIC_MODEL, IMAGE_SCENE_MODEL, IMAGE_CHECK_MODEL, FAL_KEY, FAL_MODEL
 #      are present in the environment (missing ones are skipped, existing
 #      secrets are left untouched).
-#   4. Deploys the parse-scan, generate-card-image, and import-pdf-batch
+#   4. Deploys the parse-scan, generate-card-image, import-pdf-batch and fill-word
 #      edge functions.
 #
 # When to run: after creating the Supabase project, and again whenever
@@ -70,6 +70,6 @@ else
 fi
 
 echo "==> Deploying edge functions"
-supabase functions deploy parse-scan generate-card-image import-pdf-batch
+supabase functions deploy parse-scan generate-card-image import-pdf-batch fill-word
 
 echo "==> Done. Smoke-test instructions: docs/BACKEND.md"

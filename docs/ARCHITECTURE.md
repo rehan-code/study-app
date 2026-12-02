@@ -389,6 +389,11 @@ export async function saveReviewedCards(
 ): Promise<{ created: number; cardIds: string[] }>;
 ```
 
+`createCard(input: NewCardInput): Promise<string>` saves one card typed in by hand
+(`{ type, fields, meaning, lessonName }`) and returns its id. The lesson name resolves like a
+scan's (case-insensitive match, created when missing; null means no lesson), and the SRS
+columns come from `startingSrs`, so a word already studied elsewhere keeps its progress.
+
 `saveReviewedCards`: filter excluded drafts, `validateDrafts` (throw on problems), resolve
 lesson names to ids creating lessons as needed (case-insensitive name match against existing),
 insert cards (type, fields with note folded in, meaning, lesson_id, scan_id), mark the scan
@@ -417,6 +422,12 @@ export async function generateCardImage(
   cardId: string,
   idea?: string | null,
 ): Promise<{ path: string }>; // invokes 'generate-card-image'
+export type FillableCardType = 'vocab' | 'verb';
+export async function fillWord(
+  type: FillableCardType,
+  fields: Record<string, string>,
+  meaning: string,
+): Promise<{ fields: Record<string, string | null>; meaning: string }>; // invokes 'fill-word'
 ```
 
 Use `getSupabase().functions.invoke(name, { body })`. Non-2xx or `{ error }` payloads throw
@@ -474,7 +485,7 @@ Exports the singleton `queryClient` for the root provider.
 
 ## Edge function contracts (supabase/functions)
 
-Both functions: `verify_jwt` enabled; build a supabase client from the caller's
+Every function: `verify_jwt` enabled; build a supabase client from the caller's
 Authorization header so RLS applies; respond JSON; on error respond `{ error: string }`
 with a 4xx/5xx status and a message safe to show in the UI. Shared helpers in
 `supabase/functions/_shared/`. Mirror of the parsed-scan zod contract lives in
@@ -634,6 +645,27 @@ Two mechanisms enforce the rules:
   rule. fal.ai errors propagate at once; only a broken rule retries. A check that cannot run
   (no key, upstream error) logs and keeps the image.
 
+### fill-word
+
+Request `{ type: 'vocab' | 'verb', fields: Record<string, string>, meaning: string }`: the
+forms the learner knows, blanks as `""` (keys per `PARSED_FIELD_KEYS`, note left out). Returns
+`{ fields: Record<string, string | null>, meaning }` with every form filled in, null where the
+word has no such form. It touches no table, so `verify_jwt` alone is not enough (the public
+anon key passes it): the function requires `auth.getUser()` to return a user before it spends
+AI credits. At least one form must hold Arabic letters (400 otherwise).
+
+One Claude call (`claude-opus-5-5`, effort medium, server-side refusal fallback) with a JSON
+schema output (`output_config.format`): every field as a string plus `recognized`. Opus 5.5
+rejects a forced `tool_choice`, which is why this function, unlike the others, uses structured
+output instead of a forced tool call. The prompt gives each field's role with a fully vowelled
+example and asks for full harakat, final vowel included. `recognized: false` (letters that are
+not one real word) answers 422 "Couldn't recognize that word".
+
+What comes back goes through `mergeFilledWord` (`_shared/word-fill.ts`): a form the learner
+typed keeps its letters and only gains harakat through `chooseVocalized`, the same guard the
+book importer uses, so autofill can never replace the word they know with another one; a blank
+form takes the proposal when it is Arabic at all; the learner's meaning wins over the model's.
+
 ## Screen map
 
 | Route                          | Purpose                                                                                                                                                                                                                                                |
@@ -642,7 +674,7 @@ Two mechanisms enforce the rules:
 | `src/app/(auth)/sign-in.tsx`   | Email + password sign in with a sign-up toggle. Friendly errors, loading state, email-confirmation notice after sign up.                                                                                                                               |
 | `src/app/(tabs)/_layout.tsx`   | Tabs: Study (index), Library, Scan, Settings. NativeTabs with SF symbol icons if supported (verify against node_modules/expo-router types), otherwise classic Tabs with expo-symbols icons.                                                            |
 | `src/app/(tabs)/index.tsx`     | Home: greeting, due/new counts for the current filter, lesson filter chips (all lessons + NO_LESSON_ID), Start studying button, Quiz button, empty states pointing to the Scan tab.                                                                    |
-| `src/app/(tabs)/library.tsx`   | Lessons with card counts (plus a "No lesson" group), tap into lesson detail. A search field over every card, in Arabic or English (see Library search UX).                                                                                             |
+| `src/app/(tabs)/library.tsx`   | Lessons with card counts (plus a "No lesson" group), tap into lesson detail. A search field over every card, in Arabic or English (see Library search UX). A + in the header opens Add word.                                                           |
 | `src/app/(tabs)/scans.tsx`     | Scan history list (kind, pages, status badge, date) + New scan button. Tap: parsed -> review, failed -> error + retry parse, reviewed -> summary, uploaded/parsing -> progress.                                                                        |
 | `src/app/(tabs)/settings.tsx`  | Account (email, sign out), AI images toggle, missing-pictures count with a "Make them" action (`useMissingCardImages`), new-cards-per-session stepper, app version.                                                                                    |
 | `src/app/study/session.tsx`    | Flashcard session for the current filter (modal, full screen).                                                                                                                                                                                         |
@@ -652,6 +684,7 @@ Two mechanisms enforce the rules:
 | `src/app/scan/import-pdf.tsx`  | Book import: pick the curriculum PDF, page through the real pages to mark where the lesson starts and ends, upload with progress, then drive `import-pdf-batch` one batch at a time, pause/resume, resumable cursor. More pages reuse the upload.      |
 | `src/app/scan/[id]/review.tsx` | Review parsed rows: editable fields per FIELD_LABELS, meaning, per-row lesson assignment seeded from markers, bulk lesson set, exclude row, validation, save all, then background image generation for the new cards.                                  |
 | `src/app/lesson/[id].tsx`      | Cards in a lesson; rename/delete lesson.                                                                                                                                                                                                               |
+| `src/app/card/new.tsx`         | Add a word by hand (see Add word UX), opened from the + in the Library header.                                                                                                                                                                         |
 | `src/app/card/[id].tsx`        | Card detail: edit fields + meaning, image section (preview, generate/regenerate, per-card toggle), SRS stats, reset progress, change lesson, delete.                                                                                                   |
 | `src/app/+not-found.tsx`       | Friendly fallback linking home.                                                                                                                                                                                                                        |
 
@@ -671,6 +704,21 @@ so coming back from a card returns to the same results.
 Only the first 50 results are drawn, with a line saying so: a one-letter query matches most
 of the collection, and drawing every row on each keystroke stalls typing. No match shows an
 empty state that does not echo the query, since Arabic may not go through a plain `Text`.
+
+### Add word UX (src/features/library)
+
+`AddWordScreen` adds one noun or verb that came from somewhere other than the book. Noun and
+Verb chips pick the kind, each with its own draft so switching back loses nothing. Every form
+of the kind is a field (`FIELD_LABELS`), then the meaning, then the note. "Autofill the rest"
+is enabled once any form holds Arabic letters and calls `fillWord`; `applyAutofill`
+(`word-autofill.ts`) lays the result over the draft, but a field edited while the request was
+in flight keeps the edit, and a null form never clears a field. Save is disabled while an
+autofill runs, since a late result would otherwise land on the next, empty word.
+
+New words go to the lesson "Other" (`DEFAULT_ADDED_WORD_LESSON`), created on first save; the
+lesson row opens the scan review's `LessonPicker` to choose another or none. After a save the
+form clears for the next word, keeping kind and lesson, and a row confirms the word with an
+Open link. The picture is generated in the background like a scan's.
 
 ### Study session UX (src/features/study)
 
@@ -770,7 +818,8 @@ source that still have none, including scans whose generation failed.
 - Edge functions (supabase secrets, never in the app): `ANTHROPIC_API_KEY`,
   `ANTHROPIC_MODEL` (optional), `IMAGE_SCENE_MODEL` (optional), `IMAGE_CHECK_MODEL`
   (optional), `FAL_KEY`, `FAL_MODEL` (optional). `ANTHROPIC_API_KEY` is used by
-  `parse-scan`, `import-pdf-batch`, and the card-image scene writer and image check.
+  `parse-scan`, `import-pdf-batch`, `fill-word`, and the card-image scene writer and
+  image check.
 - Missing app env must never crash the app: the root layout routes to the setup screen.
 
 ## Definition of done

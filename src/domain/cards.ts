@@ -187,8 +187,11 @@ export const FIELD_LABELS: Record<CardType, readonly FieldLabel[]> = {
   ],
 };
 
-/** The Arabic shown on the front of a flashcard. Verbs show their preposition, e.g. "اتصل بـ". */
-export function cardHeadline(card: Card): string {
+/**
+ * The Arabic shown on the front of a flashcard. Verbs show their preposition, e.g. "اتصل بـ".
+ * Takes typed fields rather than a whole card so a word can be named before it is saved.
+ */
+export function cardHeadline(card: TypedCardFields): string {
   switch (card.type) {
     case 'vocab':
       return card.fields.arabic;

@@ -1,9 +1,9 @@
 # Backend setup
 
 How to stand up the Mufradat backend on a personal Supabase project: database,
-storage, auth, and the three Deno edge functions (`parse-scan`,
-`generate-card-image`, `import-pdf-batch`). The whole flow takes about ten
-minutes.
+storage, auth, and the four Deno edge functions (`parse-scan`,
+`generate-card-image`, `import-pdf-batch`, `fill-word`). The whole flow takes
+about ten minutes.
 
 This is a personal project. Do NOT use a work organization; create the project
 under your own Supabase account.
@@ -77,7 +77,7 @@ or `supabase secrets set`):
 
 | Secret              | Required | Purpose                                                   |
 | ------------------- | -------- | --------------------------------------------------------- |
-| `ANTHROPIC_API_KEY` | yes      | page parsing, and the card-image scene writer and check   |
+| `ANTHROPIC_API_KEY` | yes      | page parsing, word autofill, card-image scene and check   |
 | `ANTHROPIC_MODEL`   | no       | override parsing model, default `claude-sonnet-5`         |
 | `IMAGE_SCENE_MODEL` | no       | override scene model, default `claude-haiku-4-5-20251001` |
 | `IMAGE_CHECK_MODEL` | no       | override check model, default `claude-haiku-4-5-20251001` |
@@ -167,6 +167,21 @@ cards, and advances `next_page`. Batches never read outside `from_page`..`to_pag
 (`to_page` null means the end of the book), and the import is done once the
 cursor passes the end of that range. Interrupting is safe; the next call resumes
 at the cursor.
+
+### fill-word
+
+```sh
+curl -s -X POST "$SUPABASE_URL/functions/v1/fill-word" \
+  -H "Authorization: Bearer $USER_JWT" \
+  -H "apikey: $ANON_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"type":"verb","fields":{"present":"يكتب"},"meaning":""}'
+# -> {"fields":{"past":"كَتَبَ","present":"يَكْتُبُ",...},"meaning":"to write"}
+```
+
+`type` is `vocab` or `verb`; `fields` holds whichever forms are known. Unlike
+the other functions it reads no table, so it checks for a signed-in user itself:
+the anon key alone answers `401 Sign in to use autofill.`
 
 ## 7. Troubleshooting
 

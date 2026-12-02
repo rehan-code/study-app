@@ -13,6 +13,7 @@ import { listCards, listLessons, queryKeys } from '@/lib/queries';
 import { Badge } from '@/components/badge';
 import { EmptyState } from '@/components/empty-state';
 import { ErrorState } from '@/components/error-state';
+import { IconButton } from '@/components/icon-button';
 import { ListRow } from '@/components/list-row';
 import { LoadingState } from '@/components/loading-state';
 import { Screen } from '@/components/screen';
@@ -64,6 +65,18 @@ export function LibraryScreen() {
   );
   const searching = query.trim() !== '';
 
+  const addWordButton = (
+    <IconButton
+      icon="plus"
+      accessibilityLabel="Add a word"
+      themeColor="primary"
+      background="primarySoft"
+      onPress={() => {
+        router.push('/card/new');
+      }}
+    />
+  );
+
   if (lessonsQuery.isPending || cardsQuery.isPending) {
     return (
       <Screen>
@@ -89,10 +102,14 @@ export function LibraryScreen() {
   if (summaries.length === 0) {
     return (
       <Screen>
+        <View style={styles.headerRow}>
+          <ThemedText type="subtitle">Library</ThemedText>
+          {addWordButton}
+        </View>
         <EmptyState
           icon="books.vertical"
           title="No lessons yet"
-          message="Scan a workbook page and your lessons will show up here."
+          message="Scan a workbook page or add a word with +, and your lessons will show up here."
           action={{
             label: 'Go to Scan',
             onPress: () => {
@@ -125,9 +142,12 @@ export function LibraryScreen() {
       >
         <View style={styles.headerRow}>
           <ThemedText type="subtitle">Library</ThemedText>
-          <Text style={[styles.totalStat, { color: theme.textSecondary }]}>
-            {searching ? matchCountLabel(hits.length) : cardCountLabel(totalCards)}
-          </Text>
+          <View style={styles.headerRight}>
+            <Text style={[styles.totalStat, { color: theme.textSecondary }]}>
+              {searching ? matchCountLabel(hits.length) : cardCountLabel(totalCards)}
+            </Text>
+            {addWordButton}
+          </View>
         </View>
         <SearchField value={query} onChangeText={setQuery} placeholder="Search Arabic or English" />
         {searching ? (
@@ -178,8 +198,13 @@ const styles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     justifyContent: 'space-between',
+    gap: Spacing.two,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: Spacing.two,
   },
   totalStat: {
